@@ -77,6 +77,32 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--green); outline
 .engine-row p[data-state="error"] { color: var(--peach); }
 .toast { background: var(--panel-raised); color: var(--ink); border: 1px solid var(--line); }
 
+.update-banner {
+  margin-top: 24px;
+  padding: 18px 22px;
+  border: 1px solid #465a44;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #212b22, var(--panel));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  box-shadow: 0 10px 28px #060a0526;
+}
+.update-copy { flex: 1; min-width: 0; }
+.update-copy .eyebrow { color: var(--green); margin-bottom: 6px; }
+.update-copy h2 { font: 500 18px var(--serif); margin: 0 0 4px; color: var(--ink); }
+.update-copy p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.update-progress { display: flex; align-items: center; gap: 10px; margin-top: 10px; max-width: 280px; }
+.update-progress progress { flex: 1; min-width: 0; height: 8px; accent-color: var(--green); }
+.update-progress span { font: 10px var(--mono); color: var(--green); }
+.update-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+@media (max-width: 720px) {
+  .update-banner { flex-direction: column; align-items: stretch; padding: 16px; }
+  .update-actions { justify-content: flex-start; }
+}
+
 @media (max-width: 440px) {
   .search-row button { padding-inline: 10px; }
   .search-row button span { display: none; }

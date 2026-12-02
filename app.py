@@ -15,11 +15,12 @@ from time import perf_counter
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from kim_engine import KimEngine, open_engine
+from updater import UpdateManager, cleanup_old_installers, read_app_version
 
 ROOT = Path(__file__).parent.resolve()
 DATA = ROOT / "data"
@@ -27,17 +28,20 @@ DATA.mkdir(exist_ok=True)
 IMPORTS = DATA / "audio-imports"
 OUTPUT_SETTINGS = DATA / "output-folder.json"
 MAX_AUDIO_BYTES = 128 * 1024 * 1024
+APP_VERSION = read_app_version(ROOT)
 jobs: list[dict[str, Any]] = []
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(cleanup_old_installers, APP_VERSION)
+    updater.start_background_check()
     if model_ready() or LOCAL_MODEL.is_file():
         warm_gpu()
     yield
 
 
-app = FastAPI(title="Sonder", lifespan=lifespan)
+app = FastAPI(title="Sonder", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 logger = logging.getLogger("uvicorn.error")
 UVR_SOURCE = ROOT / "vendor" / "uvr-headless-master"
@@ -45,6 +49,11 @@ LOCAL_MODEL = Path(r"D:\Ultimate Vocal Remover\models\MDX_Net_Models\Kim_Vocal_2
 GPU_RUNTIME = ROOT / "vendor" / "kim-runtime"
 SHARE_RUNTIME = (ROOT / "desktop" / "shared-runtime.txt").is_file()
 INSTALLED_RUNTIME = (ROOT / "desktop" / "installed-runtime.txt").is_file()
+updater = UpdateManager(
+    current_version=APP_VERSION,
+    installed_app=INSTALLED_RUNTIME,
+    portable_app=SHARE_RUNTIME and not INSTALLED_RUNTIME,
+)
 REPAIR_SETUP = ("Run Sonder-Setup.exe again to repair the installation." if INSTALLED_RUNTIME
                 else "Extract the entire Sonder ZIP and run Setup Sonder.cmd.")
 engine_task: asyncio.Task[KimEngine | None] | None = None
@@ -199,9 +208,18 @@ async def home():
     return FileResponse(ROOT / "static" / "index.html")
 
 
+def ensure_same_origin(request: Request, message: str) -> None:
+    if request.headers.get("origin") not in (None, str(request.base_url).rstrip("/")):
+        raise HTTPException(403, message)
+
+
+def has_active_jobs() -> bool:
+    return any(not task.done() for _, task in active_jobs.values())
+
+
 @app.get("/api/status")
 async def status():
-    return JSONResponse({"jobs": jobs}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"jobs": jobs, "version": APP_VERSION}, headers={"Cache-Control": "no-store"})
 
 
 def output_folder() -> Path:
@@ -225,8 +243,7 @@ async def get_output_folder():
 
 @app.post("/api/output-folder")
 async def set_output_folder(request: Request, data: OutputFolder):
-    if request.headers.get("origin") not in (None, str(request.base_url).rstrip("/")):
-        raise HTTPException(403, "Open Sonder to change the output folder.")
+    ensure_same_origin(request, "Open Sonder to change the output folder.")
     try:
         folder = Path(data.folder.strip()).expanduser()
         if not folder.is_absolute() or not folder.is_dir():
@@ -250,8 +267,7 @@ async def set_output_folder(request: Request, data: OutputFolder):
 
 @app.post("/api/audio/import", status_code=202)
 async def import_audio(request: Request, name: str):
-    if request.headers.get("origin") not in (None, str(request.base_url).rstrip("/")):
-        raise HTTPException(403, "Open Sonder to import audio.")
+    ensure_same_origin(request, "Open Sonder to import audio.")
     if request.headers.get("content-type") != "application/octet-stream":
         raise HTTPException(415, "Send an audio file from Sonder.")
     name = name.replace(chr(92), "/").rsplit("/", 1)[-1]
@@ -376,3 +392,42 @@ async def model():
         raise HTTPException(500, f"Kim Vocal 2 download failed. {exc}") from exc
     warm_gpu()
     return {"ok": True, "message": output[-1500:]}
+
+
+@app.get("/api/update")
+async def get_update():
+    return JSONResponse(updater.public_state(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/update/check")
+async def check_for_updates(request: Request):
+    ensure_same_origin(request, "Open Sonder to check for updates.")
+    state = await updater.check(manual=True)
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/update/install", status_code=202)
+async def install_update(request: Request):
+    ensure_same_origin(request, "Open Sonder to install updates.")
+    if has_active_jobs():
+        raise HTTPException(409, "Finish the active track separation before updating Sonder.")
+    try:
+        state = updater.start_download()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/update/staged")
+async def staged_update():
+    if has_active_jobs():
+        raise HTTPException(409, "Finish the active track separation before updating Sonder.")
+    handoff = await asyncio.to_thread(updater.staged_handoff)
+    if handoff is None:
+        raise HTTPException(404, "No verified update installer is ready.")
+    return PlainTextResponse(f"{handoff[0]}|{handoff[1]}", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/update/release-url")
+async def update_release_url():
+    return PlainTextResponse(updater.trusted_release_url(), headers={"Cache-Control": "no-store"})

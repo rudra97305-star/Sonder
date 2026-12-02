@@ -6,7 +6,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
   <meta name="theme-color" content="#151916">
-  <link rel="stylesheet" href="/static/style.css?v=spotisaver">
+  <link rel="stylesheet" href="/static/style.css?v=updater">
 </head>
 <body>
   <div class="app-shell">
@@ -20,6 +20,21 @@
 
     <main class="main">
       <header class="topbar"><div class="crumb">STUDIO <span>/</span> NEW SESSION</div><button class="connection" id="connection"><i></i><span>Settings</span></button></header>
+      <section class="update-banner" id="updateBanner" hidden aria-live="polite">
+        <div class="update-copy">
+          <div class="eyebrow"><span>✳</span> <span id="updateEyebrow">UPDATE AVAILABLE</span></div>
+          <h2 id="updateTitle">A new version of Sonder is ready</h2>
+          <p id="updateMessage"></p>
+          <div class="update-progress" id="updateProgressRow" hidden>
+            <progress id="updateProgress" max="100" value="0" aria-label="Update download progress"></progress>
+            <span id="updateProgressText">0%</span>
+          </div>
+        </div>
+        <div class="update-actions">
+          <button type="button" class="primary" id="updateInstallButton">Update now</button>
+          <button type="button" class="outline" id="updateDismissButton">Later</button>
+        </div>
+      </section>
       <section class="hero"><div class="eyebrow"><span>✳</span> A LITTLE MORE ROOM IN THE MIX</div><h1>Hear the song<br><em>in a new light.</em></h1><p>Paste a Spotify track link. Sonder downloads the matching MP3 with SpotiSaver and separates it with Kim Vocal 2.</p></section>
 
       <section class="search-card">
@@ -36,7 +51,7 @@
       <footer>MADE FOR LISTENING CLOSER <span>·</span> SONDER AUDIO STUDIO</footer>
     </main>
 
-    <aside class="right-rail"><div class="rail-art"><div class="art-noise"></div><div class="art-circle"><div class="art-core">✳</div></div><span class="art-caption">THE SPACE<br>BETWEEN NOTES</span></div><div class="rail-note"><div class="eyebrow">IN YOUR FOLDER</div><h3>One song.<br>Two perspectives.</h3><div class="folder-line"><span>⌁</span><span>Song name/<small>Original, vocals, instrumental<br>320 kbps MP3</small></span></div></div><div class="rail-footer">BUILT TO STAY ON YOUR DEVICE<br><span>✳ &nbsp;Sonder v0.1</span></div></aside>
+    <aside class="right-rail"><div class="rail-art"><div class="art-noise"></div><div class="art-circle"><div class="art-core">✳</div></div><span class="art-caption">THE SPACE<br>BETWEEN NOTES</span></div><div class="rail-note"><div class="eyebrow">IN YOUR FOLDER</div><h3>One song.<br>Two perspectives.</h3><div class="folder-line"><span>⌁</span><span>Song name/<small>Original, vocals, instrumental<br>320 kbps MP3</small></span></div></div><div class="rail-footer">BUILT TO STAY ON YOUR DEVICE<br><span>✳ &nbsp;<span id="appVersion">Sonder v1.2.0</span></span></div></aside>
   </div>
 
   <div class="modal-backdrop" id="settingsModal" hidden>
@@ -62,8 +77,13 @@
         <b>Separation engine</b>
         <p id="engineStatus" role="status">Checking engine…</p>
       </div>
+      <div class="divider"></div>
+      <div class="model-row">
+        <div><b id="settingsVersion">Sonder v1.2.0</b><small id="settingsUpdateStatus" role="status">Checking for updates…</small></div>
+        <button type="button" class="outline" id="checkUpdatesButton">Check for updates</button>
+      </div>
     </div>
   </div>
   <div id="toast" class="toast" hidden></div>
-  <script src="/static/app.js?v=shared-runtime"></script>
+  <script src="/static/app.js?v=updater"></script>
 </body></html>

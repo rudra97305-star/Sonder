@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$PythonInstaller,
     [Parameter(Mandatory = $true)][string]$EmbeddedPython,
     [Parameter(Mandatory = $true)][string]$PipWheel,
-    [Parameter(Mandatory = $true)][string]$VCRedistributable
+    [Parameter(Mandatory = $true)][string]$VCRedistributable,
+    [string]$WebViewSdkRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,7 +36,7 @@ $package = Join-Path $staging 'Sonder'
 $desktop = Join-Path $package 'desktop'
 $installers = Join-Path $package 'installers'
 New-Item -ItemType Directory -Path $package,$desktop,$installers -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $workspace 'app.py'),(Join-Path $workspace 'kim_engine.py') -Destination $package
+Copy-Item -LiteralPath (Join-Path $workspace 'app.py'),(Join-Path $workspace 'kim_engine.py'),(Join-Path $workspace 'updater.py'),(Join-Path $workspace 'VERSION'),(Join-Path $workspace 'LICENSE'),(Join-Path $workspace 'NOTICE') -Destination $package
 Copy-Item -LiteralPath (Join-Path $workspace 'static') -Destination $package -Recurse
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backend.py'),(Join-Path $PSScriptRoot 'share\setup-share.ps1'),(Join-Path $PSScriptRoot 'share\check-runtime.py') -Destination $desktop
 Set-Content -LiteralPath (Join-Path $desktop 'shared-runtime.txt') -Value 'Allow CPU fallback if GPU inference is unavailable.' -Encoding ascii
@@ -69,7 +70,12 @@ Copy-Item -LiteralPath $installer -Destination (Join-Path $installers 'python-3.
 Copy-Item -LiteralPath $embedded -Destination (Join-Path $installers 'python-3.10.11-embed-amd64.zip')
 Copy-Item -LiteralPath $pip -Destination (Join-Path $installers 'pip-25.3-py3-none-any.whl')
 Copy-Item -LiteralPath $vc -Destination (Join-Path $installers 'vc_redist.x64.exe')
-& (Join-Path $PSScriptRoot 'build.ps1') -RelativeOnly -ExecutablePath (Join-Path $package 'Sonder.exe') | Out-Null
+$shareBuild = @{
+    RelativeOnly = $true
+    ExecutablePath = Join-Path $package 'Sonder.exe'
+}
+if ($WebViewSdkRoot) { $shareBuild['WebViewSdkRoot'] = $WebViewSdkRoot }
+& (Join-Path $PSScriptRoot 'build.ps1') @shareBuild | Out-Null
 
 $zip = Join-Path $workspace 'outputs\Sonder-for-Windows.zip'
 Compress-Archive -LiteralPath $package -DestinationPath $zip -Force

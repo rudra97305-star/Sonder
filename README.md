@@ -29,6 +29,7 @@ The app does not require a Telegram account. Downloads run through SpotiSaver an
 
 - SpotiSaver matches tracks from independent audio sources. If a match is unavailable or interactive verification is required, the app reports it in Studio. You can also use **Choose an audio file** for local audio.
 - The GPU runtime and model weights may require an internet connection for setup. After setup, separation runs locally on the GPU.
+- Starting in v1.2.0, Sonder checks GitHub Releases on launch when online. Installed copies (`Sonder-Setup.exe`) offer 1-click SHA-256 verified updates that upgrade in place and reopen automatically; older releases (`v1.1.0`) must install `v1.2.0` once to receive startup update checks.
 
 ## License
 

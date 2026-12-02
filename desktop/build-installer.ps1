@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)][string]$VCRedistributable,
     [Parameter(Mandatory = $true)][string]$WebViewBootstrap,
     [string]$BuildPython,
-    [string]$WheelDirectory
+    [string]$WheelDirectory,
+    [string]$WebViewSdkRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,7 +44,10 @@ $modelDestination = Join-Path $payload $modelRelative
 $output = Join-Path $workspace 'outputs'
 New-Item -ItemType Directory -Force -Path $desktop,$artwork,$packages,$output,(Split-Path -Parent $modelDestination) | Out-Null
 
-Copy-Item -LiteralPath (Join-Path $workspace 'app.py'),(Join-Path $workspace 'kim_engine.py') -Destination $payload
+$appVersion = (Get-Content -LiteralPath (Join-Path $workspace 'VERSION') -Raw).Trim()
+if (-not $appVersion) { throw 'VERSION file is empty or missing.' }
+
+Copy-Item -LiteralPath (Join-Path $workspace 'app.py'),(Join-Path $workspace 'kim_engine.py'),(Join-Path $workspace 'updater.py'),(Join-Path $workspace 'VERSION'),(Join-Path $workspace 'LICENSE'),(Join-Path $workspace 'NOTICE') -Destination $payload
 Copy-Item -LiteralPath (Join-Path $workspace 'static') -Destination $payload -Recurse
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backend.py') -Destination $desktop
 Set-Content -LiteralPath (Join-Path $desktop 'shared-runtime.txt') -Value 'Use DirectML with CPU fallback.' -Encoding ascii
@@ -71,8 +75,9 @@ $desktopBuild = @{
     IconPath = Join-Path $artwork 'Sonder.ico'
     ExecutablePath = Join-Path $payload 'Sonder.exe'
 }
+if ($WebViewSdkRoot) { $desktopBuild['WebViewSdkRoot'] = $WebViewSdkRoot }
 & (Join-Path $PSScriptRoot 'build.ps1') @desktopBuild | Out-Null
-$setupArguments = @("/DPayloadDir=$payload", "/DArtworkDir=$artwork", "/DVCRedist=$vc",
+$setupArguments = @("/DAppVersion=$appVersion", "/DPayloadDir=$payload", "/DArtworkDir=$artwork", "/DVCRedist=$vc",
     "/DWebViewBootstrap=$webView", "/DInstallerOutputDir=$job", (Join-Path $PSScriptRoot 'installer\Sonder.iss'))
 & $compiler @setupArguments
 if ($LASTEXITCODE -ne 0) { throw 'The Windows installer did not compile.' }

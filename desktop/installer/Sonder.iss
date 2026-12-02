@@ -1,7 +1,11 @@
+#ifndef AppVersion
+  #define AppVersion "1.2.0"
+#endif
+
 [Setup]
 AppId={{B0256F8E-2C4F-4740-969E-A5C26BDFC24D}
 AppName=Sonder
-AppVersion=1.1.0
+AppVersion={#AppVersion}
 AppPublisher=Rudra Balpande
 DefaultDirName={localappdata}\Programs\Sonder
 DefaultGroupName=Sonder
@@ -39,6 +43,7 @@ Name: "{userdesktop}\Sonder"; Filename: "{app}\Sonder.exe"; WorkingDir: "{app}";
 
 [Run]
 Filename: "{app}\Sonder.exe"; Description: "Launch Sonder"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\Sonder.exe"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterUpdate
 
 [Code]
 const
@@ -96,4 +101,9 @@ begin
     else if not VisualCRuntimeInstalled then
       Result := 'Microsoft Visual C++ setup could not finish (exit code ' + IntToStr(ResultCode) + ').';
   end;
+end;
+
+function ShouldRelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:AUTOUPDATE|0}') = '1';
 end;

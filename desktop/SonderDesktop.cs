@@ -20,8 +20,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("Download and separate tracks in the Sonder desktop studio.")]
 [assembly: AssemblyCompany("Rudra Balpande")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Rudra Balpande")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 internal static class Desktop
 {
@@ -119,6 +119,7 @@ internal sealed class StudioWindow : Form
     private ChildProcessGroup processGroup;
     private WebView2 webView;
     private bool providerBusy;
+    private bool updateBusy;
     private Uri serviceUrl;
     private bool closing;
 
@@ -218,6 +219,10 @@ internal sealed class StudioWindow : Form
                     FetchSpotiSaver(command.Substring(prefix.Length));
                 else if (command.StartsWith("choose-output|", StringComparison.Ordinal))
                     ChooseOutputFolder(command.Substring("choose-output|".Length));
+                else if (command == "install-update")
+                    InstallStagedUpdate();
+                else if (command == "open-release")
+                    OpenReleasePage();
             };
             core.NavigationCompleted += (s, e) =>
             {
@@ -471,6 +476,119 @@ internal sealed class StudioWindow : Form
         }
     }
 
+    private string ReadServiceText(string relativePath)
+    {
+        var address = new Uri(serviceUrl, relativePath);
+        var request = (HttpWebRequest)WebRequest.Create(address);
+        request.Method = "GET";
+        request.AllowAutoRedirect = false;
+        request.Proxy = null;
+        request.Timeout = 15000;
+        using (var response = (HttpWebResponse)request.GetResponse())
+        {
+            if (response.StatusCode != HttpStatusCode.OK)
+                throw new IOException("Sonder could not read update details.");
+            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                return reader.ReadToEnd().Trim();
+        }
+    }
+
+    private static string ComputeSha256(string path)
+    {
+        using (var sha = SHA256.Create())
+        using (var stream = File.OpenRead(path))
+        {
+            byte[] hash = sha.ComputeHash(stream);
+            var builder = new StringBuilder(hash.Length * 2);
+            foreach (byte value in hash) builder.Append(value.ToString("x2"));
+            return builder.ToString();
+        }
+    }
+
+    private async void OpenReleasePage()
+    {
+        if (closing || serviceUrl == null) return;
+        try
+        {
+            string url = await Task.Run(() => ReadServiceText("api/update/release-url"));
+            Uri target;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out target) ||
+                target.Scheme != "https" ||
+                !String.Equals(target.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+                !target.AbsolutePath.StartsWith("/rudra97305-star/Sonder/releases", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException("Unexpected release URL.");
+            }
+            Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception exception)
+        {
+            WriteLog("Open release: " + exception.Message);
+            NotifyStudio("update-error|" + exception.Message);
+        }
+    }
+
+    private async void InstallStagedUpdate()
+    {
+        if (updateBusy || closing || serviceUrl == null) return;
+        updateBusy = true;
+        try
+        {
+            string handoff = await Task.Run(() => ReadServiceText("api/update/staged"));
+            int separator = handoff.IndexOf('|');
+            if (separator <= 0 || separator >= handoff.Length - 1)
+                throw new IOException("No verified update installer is ready.");
+
+            string expectedSha = handoff.Substring(0, separator).Trim().ToLowerInvariant();
+            string installerPath = handoff.Substring(separator + 1).Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(expectedSha, @"\A[0-9a-f]{64}\z"))
+                throw new IOException("Invalid update checksum.");
+
+            string expectedDir = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "SonderUpdate")) + Path.DirectorySeparatorChar;
+            string fullPath = Path.GetFullPath(installerPath);
+            string fileName = Path.GetFileName(fullPath);
+            if (!fullPath.StartsWith(expectedDir, StringComparison.OrdinalIgnoreCase) ||
+                !fileName.StartsWith("Sonder-Setup-", StringComparison.OrdinalIgnoreCase) ||
+                !fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(fullPath))
+            {
+                throw new IOException("Update installer path could not be verified.");
+            }
+
+            string actualSha = await Task.Run(() => ComputeSha256(fullPath));
+            if (!String.Equals(actualSha, expectedSha, StringComparison.Ordinal))
+                throw new IOException("Update installer failed SHA-256 verification.");
+            if (closing) return;
+
+            closing = true;
+            WriteLog("Installing verified update: " + fullPath);
+            await Task.Run(() => StopBackend(4000));
+            if (webView != null)
+            {
+                webView.Dispose();
+                webView = null;
+            }
+            Process.Start(new ProcessStartInfo(
+                fullPath,
+                "/SP- /SILENT /NORESTART /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /AUTOUPDATE=1")
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(fullPath)
+            });
+            Close();
+        }
+        catch (Exception exception)
+        {
+            closing = false;
+            WriteLog("Update install: " + exception.Message);
+            NotifyStudio("update-error|" + exception.Message);
+        }
+        finally
+        {
+            updateBusy = false;
+        }
+    }
+
     private void StartBackend()
     {
         string python = Path.Combine(workspace, ".python310", "python.exe");
@@ -542,24 +660,37 @@ internal sealed class StudioWindow : Form
         status.BringToFront();
     }
 
-    protected override void OnFormClosed(FormClosedEventArgs args)
+    private void StopBackend(int waitMilliseconds)
     {
-        closing = true;
         try
         {
             if (backend != null && !backend.HasExited)
             {
                 backend.StandardInput.Close();
-                if (!backend.WaitForExit(2500) && processGroup == null) backend.Kill();
+                if (!backend.WaitForExit(waitMilliseconds) && processGroup == null) backend.Kill();
             }
         }
         catch (InvalidOperationException) { }
         catch (IOException) { }
         finally
         {
-            if (processGroup != null) processGroup.Dispose();
-            if (backend != null) backend.Dispose();
+            if (processGroup != null)
+            {
+                processGroup.Dispose();
+                processGroup = null;
+            }
+            if (backend != null)
+            {
+                backend.Dispose();
+                backend = null;
+            }
         }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs args)
+    {
+        closing = true;
+        StopBackend(2500);
         base.OnFormClosed(args);
     }
 }
