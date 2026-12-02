@@ -1,0 +1,19 @@
+Sonder
+Copyright (c) 2026 Rudra Balpande
+
+This software is licensed under the MIT License. See LICENSE for the full text.
+
+Third-Party Components
+----------------------
+When built, installed, or run via its setup scripts, Sonder integrates or
+downloads external runtime components and packages, which are not authored by
+Rudra Balpande and remain subject to their respective upstream licenses and
+terms:
+
+- uvr-headless (MIT License) — headless MDX-Net inference helpers
+- Kim Vocal 2 ONNX model weights (MDX-Net vocal separation model)
+- Python runtime packages listed in requirements.txt and
+  desktop/share/requirements.txt (including FastAPI, Uvicorn, NumPy, SciPy,
+  SoundFile, imageio-ffmpeg, pyrubberband, and ONNX Runtime DirectML/CUDA)
+- Microsoft Edge WebView2 SDK/Runtime, Python 3.10.11, and Microsoft Visual
+  C++ Redistributable used by the Windows desktop launcher and installer

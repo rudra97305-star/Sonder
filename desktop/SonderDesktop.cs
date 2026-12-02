@@ -18,6 +18,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("Sonder")]
 [assembly: AssemblyProduct("Sonder Audio Studio")]
 [assembly: AssemblyDescription("Download and separate tracks in the Sonder desktop studio.")]
+[assembly: AssemblyCompany("Rudra Balpande")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Rudra Balpande")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
 [assembly: AssemblyVersion("1.0.0.0")]
 

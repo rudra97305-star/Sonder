@@ -2,7 +2,7 @@
 AppId={{B0256F8E-2C4F-4740-969E-A5C26BDFC24D}
 AppName=Sonder
 AppVersion=1.1.0
-AppPublisher=Sonder
+AppPublisher=Rudra Balpande
 DefaultDirName={localappdata}\Programs\Sonder
 DefaultGroupName=Sonder
 DisableDirPage=no

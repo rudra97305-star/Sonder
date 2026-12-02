@@ -29,3 +29,9 @@ The app does not require a Telegram account. Downloads run through SpotiSaver an
 
 - SpotiSaver matches tracks from independent audio sources. If a match is unavailable or interactive verification is required, the app reports it in Studio. You can also use **Choose an audio file** for local audio.
 - The GPU runtime and model weights may require an internet connection for setup. After setup, separation runs locally on the GPU.
+
+## License
+
+Copyright (c) 2026 **Rudra Balpande**
+
+Sonder is licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party component notices.
