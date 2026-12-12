@@ -1,11 +1,17 @@
 name: Stage Windows installer
 
-# Manual runs package the selected ref. Before this workflow is on the default
-# branch, a workflow change can request a tested SHA via a commit trailer.
+# Manual runs package the selected ref. On the initial release branch only,
+# a workflow change can use `Stage-installer: <draft ID> <full source SHA>`.
 # This workflow never creates a release, replaces assets or publishes a draft.
 on:
   workflow_dispatch:
+    inputs:
+      draft_id:
+        description: Numeric release ID of the empty draft targeting this commit
+        type: string
+        required: true
   push:
+    branches: [arena/92a80745-sonder]
     paths:
       - .github/workflows/stage-installer.yml
 
@@ -21,21 +27,24 @@ jobs:
     timeout-minutes: 20
     outputs:
       source: ${{ steps.source.outputs.sha }}
+      draft: ${{ steps.source.outputs.draft }}
       tag: ${{ steps.package.outputs.tag }}
       digest: ${{ steps.package.outputs.digest }}
     steps:
-      - name: Select the exact source commit
+      - name: Select the exact source commit and draft
         id: source
         shell: bash
         env:
+          DRAFT: ${{ inputs.draft_id }}
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          sha=$GITHUB_SHA
+          target="$DRAFT $GITHUB_SHA"
           if [[ $GITHUB_EVENT_NAME == push ]]; then
-            sha=$(sed -n 's/^Stage-installer: //p' <<< "$MESSAGE")
+            target=$(sed -n 's/^Stage-installer: //p' <<< "$MESSAGE")
           fi
-          [[ $sha =~ ^[0-9a-f]{40}$ ]] || exit 1
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          [[ $target =~ ^([0-9]+)\ ([0-9a-f]{40})$ ]] || exit 1
+          echo "draft=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "sha=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.source.outputs.sha }}
@@ -80,6 +89,7 @@ jobs:
             -VCRedistributable work\prereqs\vc_redist.x64.exe `
             -WebViewBootstrap work\prereqs\MicrosoftEdgeWebview2Setup.exe
           $digest = (Get-FileHash outputs\Sonder-Setup.exe).Hash.ToLowerInvariant()
+          Write-Host "::notice title=Windows build::Sonder $version SHA-256 $digest"
           @("tag=v$version", "digest=$digest") | Out-File -Encoding utf8 -Append $env:GITHUB_OUTPUT
       - name: Download and verify the previous public installer for an upgrade test
         shell: pwsh
@@ -93,6 +103,7 @@ jobs:
           if ($LASTEXITCODE -or "sha256:$((Get-FileHash work/previous.exe).Hash)" -ne $setup.digest) {
             throw 'Previous release verification failed.'
           }
+          Write-Host "::notice title=Upgrade source::Verified public installer $($latest.tag_name)"
       - name: Test fresh installation, in-place upgrade and preservation of user data
         shell: pwsh
         run: |
@@ -128,18 +139,37 @@ jobs:
           @'
           import asyncio, subprocess, tempfile
           from pathlib import Path
+          import numpy as np
+          import soundfile as sf
           import app
+
           assert app.SHARE_RUNTIME and app.INSTALLED_RUNTIME
+          assert app.APP_VERSION == Path('VERSION').read_text().strip()
+
           async def test(root):
-              source = root / 'tone.wav'
-              subprocess.run([app.find_ffmpeg(), '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=duration=0.5', str(source)], check=True)
-              for expected in ['Daybreak', 'Daybreak (2)']:
-                  export = await app.process_track(source, root / 'Daybreak', {'progress': 0})
-                  assert export.name == expected
+              source = root / 'Artist - Album - Daybreak.mp3'
+              subprocess.run([app.find_ffmpeg(), '-loglevel', 'error', '-f', 'lavfi',
+                              '-i', 'sine=duration=0.5', '-metadata', 'title=Daybreak', str(source)], check=True)
+
+              async def stream():
+                  yield source.read_bytes()
+
+              for downloaded, expected in [(False, 'Daybreak'), (True, 'Daybreak (2)')]:
+                  job = await app.audio.submit(source.name, stream(), root, downloaded)
+                  await app.audio.drain()
+                  assert job['status'] == 'Complete' and Path(job['folder']) == root / expected, job
                   for suffix in ['', ' (Vocals)', ' (Instrumental)']:
-                      assert (export / f'Daybreak{suffix}.mp3').stat().st_size > 0
-          with tempfile.TemporaryDirectory() as folder:
-              asyncio.run(test(Path(folder)))
+                      samples, rate = sf.read(root / expected / f'Daybreak{suffix}.mp3')
+                      assert rate == 44100 and samples.shape[1] == 2 and len(samples) > 0
+                      assert np.isfinite(samples).all()
+
+          try:
+              with tempfile.TemporaryDirectory() as folder:
+                  asyncio.run(test(Path(folder)))
+          except Exception as exc:
+              print(f'::error title=Installed audio test::{type(exc).__name__}: {exc}')
+              raise
+          print(f"::notice title=Audio test::Verified six stereo MP3s on {app.engine_state['provider']}")
           '@ | Set-Content "$env:RUNNER_TEMP\smoke.py" -Encoding utf8
           & "$env:RUNNER_TEMP\Sonder upgrade\.python310\python.exe" -B -X utf8 "$env:RUNNER_TEMP\smoke.py"
           if ($LASTEXITCODE) { throw 'Installed audio processing failed.' }
@@ -168,11 +198,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
           SOURCE: ${{ needs.build.outputs.source }}
+          DRAFT: ${{ needs.build.outputs.draft }}
           DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $DIGEST =~ ^[a-f0-9]{64}$ ]] || exit 1
           echo "$DIGEST  Sonder-Setup.exe" > Sonder-Setup.exe.sha256
           sha256sum -c Sonder-Setup.exe.sha256
-          gh release view "$TAG" --json isDraft,isPrerelease,targetCommitish,assets |
-            jq -e --arg sha "$SOURCE" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha and (.assets | length == 0)'
+          gh release view "$TAG" --json apiUrl,tagName,isDraft,isPrerelease,targetCommitish,assets |
+            jq -e --arg url "$GITHUB_API_URL/repos/$GH_REPO/releases/$DRAFT" --arg sha "$SOURCE" --arg tag "$TAG" '
+              .apiUrl == $url and .tagName == $tag and .targetCommitish == $sha and
+              .isDraft and (.isPrerelease | not) and (.assets | length == 0)'
           gh release upload "$TAG" Sonder-Setup.exe Sonder-Setup.exe.sha256
