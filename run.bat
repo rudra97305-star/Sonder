@@ -6,44 +6,28 @@ set "SONDER_PYTHON=.venv310\Scripts\python.exe"
 if not exist "%SONDER_PYTHON%" (
   py -3.10 -m venv .venv310
   if errorlevel 1 (
-    echo Could not create the Python 3.10 environment. Confirm Python 3.10 is installed.
-    pause
+    echo Install 64-bit Python 3.10 with the Windows Python launcher and venv.
     exit /b 1
   )
 )
 "%SONDER_PYTHON%" -m pip --version >nul 2>&1
 if errorlevel 1 "%SONDER_PYTHON%" -m ensurepip --upgrade
+if errorlevel 1 exit /b 1
+
+rem pip checks the exact versions even when reusing a previous environment.
+"%SONDER_PYTHON%" -m pip install --only-binary=:all: -r requirements.txt
+if errorlevel 1 exit /b 1
+"%SONDER_PYTHON%" -m pip check
 if errorlevel 1 (
-  echo Python could not bootstrap pip. Reinstall Python 3.10 from python.org with pip and venv enabled.
-  pause
+  echo Conflicting packages. See the clean environment instructions in README.md.
   exit /b 1
 )
-set "UVR_BASE_PATH=%CD%\vendor\uvr-headless-master"
-if not exist "%UVR_BASE_PATH%\gui_data\constants.py" (
-  echo Downloading the UVR source tree...
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Force -Path 'vendor' | Out-Null; Invoke-WebRequest -Uri 'https://github.com/hiroaki222/uvr-headless/archive/refs/heads/master.zip' -OutFile 'vendor\uvr-headless.zip'; Expand-Archive -LiteralPath 'vendor\uvr-headless.zip' -DestinationPath 'vendor' -Force; Remove-Item 'vendor\uvr-headless.zip'"
-  if errorlevel 1 (
-    echo Could not download UVR. Check your internet connection and rerun.
-    pause
-    exit /b 1
-  )
+if /i "%~1"=="--setup" exit /b 0
+if /i "%~1"=="--desktop" (
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "desktop\build.ps1"
+  if errorlevel 1 exit /b 1
+  start "" "outputs\Sonder.exe"
+  exit /b 0
 )
-"%SONDER_PYTHON%" -c "import fastapi, uvicorn, pyrubberband; from importlib.util import find_spec; raise SystemExit(not all(find_spec(module) for module in ('pkg_resources', 'scipy')))" >nul 2>&1
-if errorlevel 1 (
-  "%SONDER_PYTHON%" -m pip install -r requirements.txt
-  if errorlevel 1 (
-    echo Dependency installation failed. Scroll up for the pip error details.
-    pause
-    exit /b 1
-  )
-)
-"%SONDER_PYTHON%" -c "from importlib.metadata import version; version('uvr-headless')" >nul 2>&1
-if errorlevel 1 (
-  "%SONDER_PYTHON%" -m pip install "%UVR_BASE_PATH%"
-  if errorlevel 1 (
-    echo UVR installation failed. Scroll up for the pip error details.
-    pause
-    exit /b 1
-  )
-)
+echo Open http://127.0.0.1:8765 for local audio, or run run.bat --desktop for the Windows app.
 "%SONDER_PYTHON%" -m uvicorn app:app --host 127.0.0.1 --port 8765

@@ -6,14 +6,16 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import ssl
 import tempfile
-import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 GITHUB_OWNER = "rudra97305-star"
@@ -29,6 +31,8 @@ ALLOWED_REDIRECT_HOSTS = frozenset({
 })
 INSTALLER_ASSET_NAME = "Sonder-Setup.exe"
 MAX_INSTALLER_BYTES = 1024 * 1024 * 1024
+UPDATE_CHECK_INTERVAL = 60 * 60
+UPDATE_RETRY_INTERVAL = 5 * 60
 VERSION_PATTERN = re.compile(r"^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$")
 DIGEST_PATTERN = re.compile(r"^sha256:([0-9a-fA-F]{64})$")
 BODY_SHA_PATTERN = re.compile(r"\*\*SHA-256\*\*\s+([0-9a-fA-F]{64})")
@@ -37,7 +41,7 @@ CACHE_INSTALLER_PATTERN = re.compile(r"^Sonder-Setup-(.+)\.exe$", re.IGNORECASE)
 logger = logging.getLogger("uvicorn.error")
 
 
-def read_app_version(root: Path, default: str = "1.2.0") -> str:
+def read_app_version(root: Path, default: str = "1.2.1") -> str:
     """Return the version string stored in VERSION, falling back to default."""
     try:
         value = (root / "VERSION").read_text(encoding="utf-8").strip().lstrip("vV")
@@ -155,7 +159,7 @@ def _https_opener() -> urllib.request.OpenerDirector:
 
 
 class UpdateManager:
-    """Coordinates non-blocking startup checks and SHA-256 verified downloads."""
+    """Shares release checks across Studio windows and verifies installer downloads."""
 
     def __init__(self, current_version: str, installed_app: bool, portable_app: bool) -> None:
         self.current_version = current_version
@@ -172,12 +176,22 @@ class UpdateManager:
         self.download_progress = 0
         self.staged_installer: Path | None = None
         self.error: str | None = None
+        self._next_check_at = 0.0
+        self._retry_on_connect = False
         self._check_task: asyncio.Task[dict[str, Any]] | None = None
         self._download_task: asyncio.Task[dict[str, Any]] | None = None
 
     @property
     def can_self_update(self) -> bool:
         return bool(self.installed_app and self.asset_url and self.expected_sha256)
+
+    @property
+    def install_busy(self) -> bool:
+        return self.status in ("downloading", "installing")
+
+    def _require_no_check(self) -> None:
+        if self.status == "checking":
+            raise RuntimeError("Wait for the current update check to finish.")
 
     def public_state(self) -> dict[str, Any]:
         return {
@@ -186,6 +200,8 @@ class UpdateManager:
             "portable_app": self.portable_app,
             "can_self_update": self.can_self_update,
             "status": self.status,
+            "check_after_seconds": max(0, math.ceil(self._next_check_at - monotonic())),
+            "retry_on_connect": self._retry_on_connect,
             "latest_version": self.latest_version,
             "release_name": self.release_name,
             "release_url": self.release_url,
@@ -196,27 +212,40 @@ class UpdateManager:
         }
 
     def start_background_check(self) -> None:
-        if self._check_task is None:
-            self._check_task = asyncio.create_task(self._run_check(manual=False))
+        # Studio wakes this on launch, when its timer expires and after resume.
+        # A single deadline keeps extra tabs and progress polls off GitHub.
+        if not self.install_busy and monotonic() >= self._next_check_at:
+            self._start_check(manual=False)
 
     async def check(self, manual: bool = False) -> dict[str, Any]:
-        if self.status == "downloading":
+        if self.install_busy:
             return self.public_state()
-        if self._check_task is not None and not self._check_task.done():
-            return await asyncio.shield(self._check_task)
-        self._check_task = asyncio.create_task(self._run_check(manual=manual))
-        return await asyncio.shield(self._check_task)
+        return await asyncio.shield(self._start_check(manual))
 
-    async def _run_check(self, manual: bool) -> dict[str, Any]:
-        previous_status = self.status
-        self.status = "checking"
-        self.error = None
+    def _start_check(self, manual: bool) -> asyncio.Task[dict[str, Any]]:
+        if self._check_task is None or self._check_task.done():
+            # Publish 'checking' before returning the status to Studio. A stale
+            # result here could postpone the notification for an entire hour.
+            previous_status = self.status
+            self.status = "checking"
+            self.error = None
+            self._check_task = asyncio.create_task(self._run_check(manual, previous_status))
+        return self._check_task
+
+    async def _run_check(self, manual: bool, previous_status: str) -> dict[str, Any]:
         try:
             release = await asyncio.to_thread(self._fetch_latest_release)
+            cached = None
+            if release and self.installed_app and release["expected_sha256"]:
+                cached = await asyncio.to_thread(
+                    self._verified_cache, release["version"], release["expected_sha256"], release["asset_size"],
+                )
         except Exception as exc:
             logger.info("Update check skipped or failed: %s", exc)
-            if previous_status in ("available", "ready") and self.latest_version:
-                self.status = previous_status
+            self._next_check_at = monotonic() + UPDATE_RETRY_INTERVAL
+            self._retry_on_connect = True
+            if self.latest_version:
+                self.status = "ready" if previous_status == "ready" else "available"
                 self.error = "Could not refresh update details." if manual else None
             elif manual:
                 self.status = "error"
@@ -226,12 +255,14 @@ class UpdateManager:
                 self.error = None
             return self.public_state()
 
+        self._next_check_at = monotonic() + UPDATE_CHECK_INTERVAL
+        self._retry_on_connect = False
         if not release:
             self._clear_release()
             self.status = "up_to_date"
             return self.public_state()
 
-        self._apply_release(release)
+        self._apply_release(release, cached)
         return self.public_state()
 
     def _clear_release(self) -> None:
@@ -261,7 +292,7 @@ class UpdateManager:
         if not isinstance(payload, dict) or payload.get("draft") or payload.get("prerelease"):
             return None
         tag_name = str(payload.get("tag_name") or "").strip()
-        if not is_newer_version(tag_name, self.current_version):
+        if "-" in tag_name or not is_newer_version(tag_name, self.current_version):
             return None
 
         version = clean_version(tag_name)
@@ -296,7 +327,19 @@ class UpdateManager:
         safe_version = re.sub(r"[^0-9A-Za-z._-]", "", version) or "latest"
         return update_cache_dir() / f"Sonder-Setup-{safe_version}.exe"
 
-    def _apply_release(self, release: dict[str, Any]) -> None:
+    def _verified_cache(self, version: str, expected_sha256: str, expected_size: int | None) -> Path | None:
+        try:
+            target = self._cached_installer_path(version)
+            size = target.stat().st_size
+            if not 0 < size <= MAX_INSTALLER_BYTES or (expected_size is not None and size != expected_size):
+                return None
+            if target.is_file() and sha256_file(target) == expected_sha256:
+                return target
+        except OSError:
+            pass
+        return None
+
+    def _apply_release(self, release: dict[str, Any], cached: Path | None = None) -> None:
         self.latest_version = release["version"]
         self.release_name = release["release_name"]
         self.release_url = release["release_url"]
@@ -306,20 +349,9 @@ class UpdateManager:
         self.expected_sha256 = release["expected_sha256"]
         self.error = None
 
-        target = self._cached_installer_path(self.latest_version)
-        if self.expected_sha256 and target.is_file():
-            try:
-                size_ok = self.asset_size is None or target.stat().st_size == self.asset_size
-                if size_ok and sha256_file(target) == self.expected_sha256:
-                    self.staged_installer = target
-                    self.download_progress = 100
-                    self.status = "ready"
-                    return
-            except OSError:
-                pass
-        self.staged_installer = None
-        self.download_progress = 0
-        self.status = "available"
+        self.staged_installer = cached
+        self.download_progress = 100 if cached else 0
+        self.status = "ready" if cached else "available"
 
     def trusted_release_url(self) -> str:
         if self.release_url and self.release_url.startswith(RELEASES_WEB_URL):
@@ -327,11 +359,15 @@ class UpdateManager:
         return RELEASES_WEB_URL
 
     def start_download(self) -> dict[str, Any]:
+        self._require_no_check()
+        if self.status == "installing":
+            raise RuntimeError("An update installer is already starting.")
         if not self.can_self_update:
             raise ValueError("Automatic installation is available only for installed Sonder releases with a verified SHA-256 digest.")
         if self._download_task is not None and not self._download_task.done():
             return self.public_state()
-        if self.status == "ready" and self.staged_handoff() is not None:
+        if self.status == "ready":
+            # The final handoff rechecks the file off the event loop.
             return self.public_state()
         self.status = "downloading"
         self.download_progress = 0
@@ -377,11 +413,10 @@ class UpdateManager:
     ) -> Path:
         if not asset_url.startswith(ALLOWED_RELEASE_PREFIX):
             raise ValueError("Refused update download from an untrusted URL.")
+        cached = self._verified_cache(version, expected_sha256, expected_size)
+        if cached:
+            return cached
         target = self._cached_installer_path(version)
-        if target.is_file():
-            size_ok = expected_size is None or target.stat().st_size == expected_size
-            if size_ok and sha256_file(target) == expected_sha256:
-                return target
 
         cache_dir = update_cache_dir()
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -427,12 +462,31 @@ class UpdateManager:
         finally:
             temp_path.unlink(missing_ok=True)
 
-    def staged_handoff(self) -> tuple[str, Path] | None:
-        if not self.staged_installer or not self.expected_sha256:
+    async def begin_handoff(self) -> tuple[str, Path] | None:
+        """Keep new work out until the desktop exits or reports a launch failure."""
+        self._require_no_check()
+        if self.install_busy:
+            raise RuntimeError("Another update operation is already in progress.")
+        if not self.can_self_update or self.status != "ready" or not self.staged_installer:
             return None
+        self.status = "installing"
         try:
-            if self.staged_installer.is_file() and sha256_file(self.staged_installer) == self.expected_sha256:
-                return self.expected_sha256, self.staged_installer
-        except OSError:
-            pass
-        return None
+            target = await asyncio.to_thread(
+                self._verified_cache, self.latest_version, self.expected_sha256, self.asset_size,
+            )
+        except BaseException:
+            self.cancel_handoff()
+            raise
+        if self.status != "installing":
+            return None
+        if target != self.staged_installer:
+            self.staged_installer = None
+            self.status = "error"
+            self.download_progress = 0
+            self.error = "The saved installer is missing or damaged. Download the update again."
+            return None
+        return self.expected_sha256, target
+
+    def cancel_handoff(self) -> None:
+        if self.status == "installing":
+            self.status = "ready"

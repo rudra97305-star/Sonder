@@ -12,7 +12,7 @@ async function api(url, body, signal) {
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     const detail = typeof data?.detail === 'string' ? data.detail : null;
-    throw new Error(detail || `Request failed (HTTP ${response.status}). See the server window for details.`);
+    throw new Error(detail || `Request failed (HTTP ${response.status}). See the server log for details.`);
   }
   return data;
 }
@@ -34,7 +34,16 @@ function renderJobs(jobs) {
     row.className = 'job-row';
     row.innerHTML = '<div><b></b><small></small></div><div class="job-state"><span></span></div>';
     row.querySelector('b').textContent = job.title;
-    row.querySelector('small').textContent = [job.folder, job.error].filter(Boolean).join(' · ');
+    const detail = row.querySelector('small');
+    detail.textContent = job.error || job.folder;
+    if (job.error) row.classList.add('job-failed');
+    if (job.saved_file) {
+      const saved = document.createElement('span');
+      saved.className = 'saved-copy';
+      saved.textContent = 'MP3 saved on this device';
+      saved.title = job.saved_file;
+      detail.append(saved);
+    }
     const state = row.querySelector('.job-state');
     state.querySelector('span').textContent = job.status.toUpperCase();
     if (isActiveJob(job) && Number.isFinite(job.progress)) {
@@ -50,6 +59,20 @@ function renderJobs(jobs) {
       indicator.append(trackProgress, percent);
       state.append(indicator);
     }
+    if (job.retryable) {
+      const actions = document.createElement('div');
+      actions.className = 'job-actions';
+      for (const action of ['retry', 'discard']) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = action === 'retry' ? 'outline' : 'text-button';
+        button.textContent = action === 'retry' ? 'Retry' : 'Remove';
+        button.setAttribute('aria-label', `${button.textContent} saved download for ${job.title}`);
+        button.onclick = () => manageDownload(job, action, actions);
+        actions.append(button);
+      }
+      state.append(actions);
+    }
     rows.append(row);
   }
   box.replaceChildren(rows);
@@ -61,10 +84,12 @@ function refresh() {
       .then(({jobs, version}) => {
         if (version) applyVersionLabel(version);
         renderJobs(jobs);
-        if (!activeJob && jobs.some(isActiveJob)) watchJob(jobs.find(isActiveJob));
-        updateActiveJob(jobs);
+        updateActivity(jobs);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (watchedJobs.size) showStudioStatus('Could not refresh activity. Retrying…');
+        else notify('Could not refresh activity. Try again.');
+      })
       .finally(() => { statusRequest = undefined; });
   }
   return statusRequest;
@@ -75,10 +100,10 @@ let modelStatusRequest;
 let modelPoll;
 let engineWarming = false;
 
-function setModelReady() {
-  modelButton.textContent = 'Installed ✓';
-  modelButton.disabled = true;
-  modelButton.previousElementSibling.querySelector('small').textContent = 'Stored on this device';
+function setModelButton(label, description, disabled) {
+  modelButton.textContent = label;
+  modelButton.disabled = modelBusy || disabled;
+  modelButton.previousElementSibling.querySelector('small').textContent = description;
 }
 
 function showEngineStatus(state, message) {
@@ -88,27 +113,19 @@ function showEngineStatus(state, message) {
 }
 
 function renderModelStatus(model) {
-  if (model.ready) setModelReady();
-  else if (!modelBusy) {
-    modelButton.textContent = 'Get model';
-    modelButton.previousElementSibling.querySelector('small').textContent = 'Runs locally';
-  }
-  engineWarming = model.engine_status === 'warming';
-  switch (model.engine_status) {
-    case 'gpu_ready':
-      showEngineStatus('ready', model.provider ? `Ready on ${model.provider}` : 'Ready');
-      break;
-    case 'cpu_ready':
-      showEngineStatus('ready', 'Ready on CPU (slower)');
-      break;
-    case 'warming':
-      showEngineStatus('warming', 'Warming up…');
-      break;
-    case 'error':
-      showEngineStatus('error', model.engine_error || 'Separation is unavailable.');
-      break;
-    default:
-      showEngineStatus('idle', model.ready ? 'Waiting to start' : 'Waiting for the model');
+  engineWarming = ['installing', 'warming'].includes(model.engine_status);
+  if (model.ready) {
+    setModelButton('Installed ✓', 'Verified on this device', true);
+    const provider = model.provider === 'CPU' ? 'CPU (slower)' : model.provider;
+    showEngineStatus('ready', `Ready on ${provider}`);
+  } else if (engineWarming) {
+    setModelButton('Preparing…', 'Runs locally', true);
+    showEngineStatus('warming', model.engine_status === 'installing' ? 'Installing and verifying…' : 'Warming up…');
+  } else {
+    setModelButton(model.installed ? 'Retry engine' : 'Get model',
+      model.installed ? 'Verified on this device' : 'Runs locally', false);
+    if (model.engine_error) showEngineStatus('error', model.engine_error);
+    else showEngineStatus('idle', model.installed ? 'Waiting to start' : 'Waiting for the model');
   }
 }
 
@@ -125,7 +142,7 @@ function refreshModelStatus() {
       })
       .finally(() => {
         modelStatusRequest = undefined;
-        if (!modelBusy && modelButton.textContent === 'Get model') modelButton.disabled = false;
+        if (!modelBusy && ['Get model', 'Retry engine'].includes(modelButton.textContent)) modelButton.disabled = false;
         if (!modal.hidden && engineWarming) modelPoll = setTimeout(refreshModelStatus, 1500);
       });
   }
@@ -136,7 +153,7 @@ function openSettings() {
   modal.hidden = false;
   refreshModelStatus();
   loadOutputFolder();
-  if (!updateState || updateState.status === 'idle' || updateState.status === 'checking') {
+  if (!updateState || ['idle', 'checking', 'downloading'].includes(updateState.status)) {
     refreshUpdateStatus();
   } else {
     renderUpdate(updateState);
@@ -192,18 +209,20 @@ $('#outputFolderForm').onsubmit = event => {
 $('#browseOutput').onclick = () => window.chrome.webview.postMessage('choose-output|' + folderInput.value);
 
 modelButton.onclick = async () => {
+  if (updateLocksStudio()) return notify('Wait for the update to finish.');
   modelBusy = true;
   modelButton.disabled = true;
   modelButton.textContent = 'Preparing…';
   const message = $('#setupMessage');
+  message.textContent = '';
+  showEngineStatus('warming', 'Preparing and verifying Kim Vocal 2…');
   try {
     const result = await api('/api/model', {}, AbortSignal.timeout(185000));
     message.textContent = result.message;
-    setModelReady();
-    notify('Kim Vocal 2 model installed.');
+    notify(result.message);
   } catch (error) {
     message.textContent = error.name === 'TimeoutError'
-      ? 'Model setup timed out. Restart Sonder and reopen Settings.'
+      ? 'Setup is taking longer than expected. Check the engine status below.'
       : error.message;
     modelButton.textContent = 'Get model';
     modelButton.disabled = false;
@@ -217,7 +236,7 @@ const audioPicker = $('#audioFile');
 const linkInput = $('#query');
 const linkButton = $('#separateLink');
 let linkFetching = false;
-let activeJob;
+const watchedJobs = new Set();
 let activityPoll;
 let importing = false;
 
@@ -226,39 +245,83 @@ function showStudioStatus(message) {
   if (status.textContent !== message) status.textContent = message;
 }
 
-function watchJob(job) {
-  activeJob = job;
-  showStudioStatus(`${job.status} · ${job.title}`);
-  clearInterval(activityPoll);
-  activityPoll = setInterval(refresh, 1500);
+function pollActivity() {
+  if (!activityPoll) activityPoll = setInterval(refresh, 1500);
 }
 
-function updateActiveJob(jobs) {
-  if (!activeJob) return;
-  const job = jobs.find(item => item.id === activeJob.id);
-  if (!job) return;
-  if (isActiveJob(job)) {
-    showStudioStatus(`${job.status} · ${job.title}`);
+async function followAccepted(job) {
+  // A poll started before the import cannot yet contain the newly accepted job.
+  if (statusRequest) await statusRequest;
+  watchedJobs.add(job.id);
+  if (job.title) showStudioStatus(`${job.status} · ${job.title}`);
+  pollActivity();
+  await refresh();
+}
+
+function updateActivity(jobs) {
+  const running = jobs.filter(isActiveJob);
+  const finished = jobs.filter(job => watchedJobs.has(job.id) && !isActiveJob(job));
+  watchedJobs.clear();
+  for (const job of running) watchedJobs.add(job.id);
+  for (const job of finished) {
+    notify(job.error ? `Could not finish ${job.title}.` : `Saved all three MP3s for ${job.title}.`);
+  }
+  if (running.length) {
+    pollActivity();
+    const current = running.find(job => job.status !== 'Queued') || running[0];
+    const pending = running.length > 1 ? ` · ${running.length - 1} waiting` : '';
+    if (!linkFetching) showStudioStatus(`${current.status} · ${current.title}${pending}`);
     return;
   }
-  activeJob = undefined;
   clearInterval(activityPoll);
-  if (job.error) {
-    showStudioStatus(`Could not finish ${job.title}. ${job.error}`);
-  } else {
-    showStudioStatus(`Saved the original and both stems for ${job.title} as 320 kbps MP3.`);
-    notify('Track separated successfully.');
+  activityPoll = undefined;
+  if (!finished.length || linkFetching) return;
+  const job = finished[0];
+  showStudioStatus(job.error
+    ? `Could not finish ${job.title}. ${job.error}${job.retryable ? ' Retry from Your sessions.' : ''}`
+    : `Saved the original and both stems for ${job.title} as 320 kbps MP3.`);
+}
+
+async function manageDownload(job, action, actions) {
+  if (updateLocksStudio()) return notify('Wait for the update to finish.');
+  if (action === 'discard' && !window.confirm(`Delete the saved MP3 for “${job.title}”? You will need to download it again.`)) return;
+  for (const button of actions.children) button.disabled = true;
+  try {
+    const result = await api(`/api/audio/${encodeURIComponent(job.id)}/${action}`, {});
+    if (action === 'retry') await followAccepted(result.job);
+    else {
+      if (statusRequest) await statusRequest;
+      await refresh();
+      if (!watchedJobs.size && !linkFetching) showStudioStatus('');
+      notify('Saved download removed.');
+    }
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    for (const button of actions.children) button.disabled = false;
   }
+}
+
+function updateLocksStudio() {
+  return Boolean(updateHandoffVersion || autoInstallVersion || ['downloading', 'installing'].includes(updateState?.status));
+}
+
+function syncStudioControls() {
+  const locked = updateLocksStudio();
+  linkButton.disabled = linkFetching || locked;
+  linkInput.disabled = locked;
+  audioPicker.disabled = importing || locked;
+  dropTarget.setAttribute('aria-disabled', String(audioPicker.disabled));
 }
 
 function setLinkFetching(active) {
   linkFetching = active;
-  linkButton.disabled = active;
+  syncStudioControls();
   linkButton.textContent = active ? 'Working…' : 'Download & separate';
 }
 
 function submitTrackLink() {
-  if (linkFetching) return;
+  if (linkFetching || updateLocksStudio()) return;
   let spotify;
   try {
     const link = new URL(linkInput.value.trim());
@@ -287,10 +350,9 @@ linkInput.addEventListener('paste', () => setTimeout(submitTrackLink, 0));
 window.chrome?.webview?.addEventListener('message', async event => {
   const message = event.data;
   if (typeof message !== 'string') return;
-  if (message === 'spotisaver-imported') {
+  if (message.startsWith('spotisaver-imported|')) {
     setLinkFetching(false);
-    if (statusRequest) await statusRequest;
-    await refresh();
+    await followAccepted({id: message.slice('spotisaver-imported|'.length)});
   } else if (message.startsWith('spotisaver-status|')) {
     showStudioStatus(message.slice('spotisaver-status|'.length));
   } else if (message.startsWith('spotisaver-error|')) {
@@ -298,6 +360,8 @@ window.chrome?.webview?.addEventListener('message', async event => {
     showStudioStatus(message.slice('spotisaver-error|'.length));
   } else if (message.startsWith('output-folder|')) {
     await saveOutputFolder(message.slice('output-folder|'.length));
+  } else if (message === 'show-update') {
+    reviewUpdate();
   } else if (message.startsWith('update-error|')) {
     handleUpdateHandoffError(message.slice('update-error|'.length));
   }
@@ -305,7 +369,9 @@ window.chrome?.webview?.addEventListener('message', async event => {
 
 async function importAudio(file) {
   if (!file || importing) return;
+  if (updateLocksStudio()) return notify('Wait for the update to finish.');
   importing = true;
+  syncStudioControls();
   showStudioStatus(`Importing ${file.name}…`);
   try {
     const response = await fetch('/api/audio/import?name=' + encodeURIComponent(file.name), {
@@ -315,12 +381,12 @@ async function importAudio(file) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || 'The audio import failed.');
-    if (!activeJob) watchJob(data.job);
-    await refresh();
+    await followAccepted(data.job);
   } catch (error) {
     showStudioStatus(error.message);
   } finally {
     importing = false;
+    syncStudioControls();
     audioPicker.value = '';
   }
 }
@@ -335,6 +401,7 @@ dropTarget.ondrop = event => {
   importAudio(event.dataTransfer.files[0]);
 };
 
+const studioTitle = document.title;
 const updateBanner = $('#updateBanner');
 const updateEyebrow = $('#updateEyebrow');
 const updateTitle = $('#updateTitle');
@@ -346,12 +413,15 @@ const updateInstallButton = $('#updateInstallButton');
 const updateDismissButton = $('#updateDismissButton');
 const checkUpdatesButton = $('#checkUpdatesButton');
 const settingsUpdateStatus = $('#settingsUpdateStatus');
+const reviewUpdateButton = $('#reviewUpdateButton');
+const announcedUpdates = new Set();
 
 let updateState;
 let updateRequest;
 let updatePoll;
 let updateDismissedVersion;
-let autoInstallOnReady = false;
+let autoInstallVersion;
+let updateFailures = 0;
 let updateHandoffVersion;
 
 function applyVersionLabel(version) {
@@ -365,23 +435,51 @@ function scheduleUpdatePoll(delay) {
   updatePoll = setTimeout(refreshUpdateStatus, delay);
 }
 
+function announceUpdate(state) {
+  const version = state.latest_version;
+  if (updateBanner.hidden || updateLocksStudio() || !['available', 'ready'].includes(state.status)
+      || announcedUpdates.has(version)) return;
+  announcedUpdates.add(version);
+  $('#updateAnnouncement').textContent = `Sonder v${version} is available. Review the update in Studio.`;
+  // The in-app banner is always available, even with Windows notifications off.
+  if (window.chrome?.webview && (document.hidden || !document.hasFocus())) {
+    window.chrome.webview.postMessage(`update-available|${version}`);
+  } else if (modal.hidden && updateBanner.getBoundingClientRect().bottom <= 0) {
+    notify(`Sonder v${version} is available. Review it in Settings.`);
+  }
+}
+
+function reviewUpdate() {
+  if (!updateState?.latest_version || updateLocksStudio()) return;
+  closeSettings();
+  updateDismissedVersion = undefined;
+  renderUpdate(updateState);
+  updateBanner.focus({preventScroll: true});
+  updateBanner.scrollIntoView({block: 'nearest'});
+}
+reviewUpdateButton.onclick = reviewUpdate;
+
 function triggerDesktopInstall(version) {
+  autoInstallVersion = undefined;
   if (!window.chrome?.webview) {
+    syncStudioControls();
     window.open(updateState?.release_url || 'https://github.com/rudra97305-star/Sonder/releases', '_blank', 'noopener');
     return;
   }
+  clearTimeout(updatePoll);
   updateHandoffVersion = version;
-  autoInstallOnReady = false;
+  syncStudioControls();
+  checkUpdatesButton.disabled = true;
   updateInstallButton.disabled = true;
   updateInstallButton.textContent = 'Installing…';
   updateDismissButton.hidden = true;
-  updateMessage.textContent = 'Closing Sonder and launching the verified installer…';
+  updateMessage.textContent = 'Starting the verified installer. Sonder will restart automatically.';
   settingsUpdateStatus.textContent = 'Installing update and restarting…';
   window.chrome.webview.postMessage('install-update');
 }
 
 function handleUpdateHandoffError(detail) {
-  autoInstallOnReady = false;
+  autoInstallVersion = undefined;
   updateHandoffVersion = undefined;
   const message = detail || 'Could not launch the Sonder update installer.';
   if (updateState) {
@@ -392,16 +490,21 @@ function handleUpdateHandoffError(detail) {
     settingsUpdateStatus.textContent = message;
   }
   notify(message);
+  scheduleUpdatePoll(60_000);
 }
 
 function renderUpdate(state) {
   updateState = state;
   if (state.current_version) applyVersionLabel(state.current_version);
-  checkUpdatesButton.disabled = state.status === 'checking' || state.status === 'downloading';
+  syncStudioControls();
+  checkUpdatesButton.disabled = state.status === 'checking' || updateLocksStudio();
 
   switch (state.status) {
     case 'checking':
       settingsUpdateStatus.textContent = 'Checking GitHub Releases…';
+      break;
+    case 'unavailable':
+      settingsUpdateStatus.textContent = 'Could not reach GitHub. Sonder will retry automatically.';
       break;
     case 'up_to_date':
       settingsUpdateStatus.textContent = 'Up to date';
@@ -412,6 +515,9 @@ function renderUpdate(state) {
     case 'downloading':
       settingsUpdateStatus.textContent = `Downloading Sonder v${state.latest_version} (${state.download_progress}%)…`;
       break;
+    case 'installing':
+      settingsUpdateStatus.textContent = 'Starting the verified installer…';
+      break;
     case 'ready':
       settingsUpdateStatus.textContent = `Sonder v${state.latest_version} verified and ready to install`;
       break;
@@ -419,16 +525,21 @@ function renderUpdate(state) {
       settingsUpdateStatus.textContent = state.error || 'Could not update Sonder.';
       break;
     default:
-      settingsUpdateStatus.textContent = 'Checks GitHub Releases automatically when opened';
+      settingsUpdateStatus.textContent = 'Checks for updates automatically';
   }
 
-  const hasUpdate = Boolean(state.latest_version) && ['available', 'downloading', 'ready', 'error'].includes(state.status);
-  const dismissed = state.status === 'available' && updateDismissedVersion === state.latest_version;
+  const hasUpdate = Boolean(state.latest_version);
+  reviewUpdateButton.hidden = !hasUpdate || updateLocksStudio() || state.status === 'checking';
+  const dismissed = !updateLocksStudio() && updateDismissedVersion === state.latest_version;
   updateBanner.hidden = !hasUpdate || dismissed;
-  if (!hasUpdate) return;
+  document.title = updateBanner.hidden ? studioTitle : `Update available · Sonder v${state.latest_version}`;
+  if (!hasUpdate) {
+    $('#updateAnnouncement').textContent = '';
+    return;
+  }
 
-  updateEyebrow.textContent = `UPDATE AVAILABLE · V${state.latest_version.toUpperCase()}`;
-  updateTitle.textContent = `Sonder v${state.latest_version} is ready`;
+  updateEyebrow.textContent = `UPDATE AVAILABLE · CURRENTLY V${state.current_version}`;
+  updateTitle.textContent = `Sonder v${state.latest_version} is available`;
   const downloading = state.status === 'downloading';
   updateProgressRow.hidden = !downloading;
   if (downloading) {
@@ -437,8 +548,18 @@ function renderUpdate(state) {
     updateProgressText.textContent = `${progress}%`;
   }
 
-  if (state.can_self_update) {
-    if (downloading) {
+  if (state.status === 'checking') {
+    updateInstallButton.disabled = true;
+    updateInstallButton.textContent = 'Checking…';
+    return;
+  }
+  if (state.can_self_update && window.chrome?.webview) {
+    if (state.status === 'installing' || updateHandoffVersion) {
+      updateMessage.textContent = 'Starting the verified installer…';
+      updateInstallButton.textContent = 'Installing…';
+      updateInstallButton.disabled = true;
+      updateDismissButton.hidden = true;
+    } else if (downloading) {
       updateMessage.textContent = 'Downloading and verifying the SHA-256 checksum from GitHub Releases…';
       updateInstallButton.textContent = 'Downloading…';
       updateInstallButton.disabled = true;
@@ -446,9 +567,9 @@ function renderUpdate(state) {
     } else if (state.status === 'ready') {
       updateMessage.textContent = 'SHA-256 verified. Click below to upgrade in place and reopen Sonder.';
       updateInstallButton.textContent = 'Restart & update';
-      updateInstallButton.disabled = updateHandoffVersion === state.latest_version;
-      updateDismissButton.hidden = updateHandoffVersion === state.latest_version;
-      if (autoInstallOnReady && updateHandoffVersion !== state.latest_version) {
+      updateInstallButton.disabled = false;
+      updateDismissButton.hidden = false;
+      if (autoInstallVersion === state.latest_version) {
         triggerDesktopInstall(state.latest_version);
       }
     } else if (state.status === 'error') {
@@ -457,7 +578,7 @@ function renderUpdate(state) {
       updateInstallButton.disabled = false;
       updateDismissButton.hidden = false;
     } else {
-      updateMessage.textContent = 'A newer release is available on GitHub. Update now to verify and install it automatically.';
+      updateMessage.textContent = 'Update now to download and verify the installer. Sonder will restart when it’s ready.';
       updateInstallButton.textContent = 'Update now';
       updateInstallButton.disabled = false;
       updateDismissButton.hidden = false;
@@ -473,71 +594,96 @@ function renderUpdate(state) {
   updateDismissButton.hidden = false;
 }
 
-function refreshUpdateStatus() {
-  clearTimeout(updatePoll);
-  if (!updateRequest) {
-    updateRequest = api('/api/update', undefined, AbortSignal.timeout(5000))
-      .then(state => {
-        renderUpdate(state);
-        if (state.status === 'idle' || state.status === 'checking') {
-          scheduleUpdatePoll(700);
-        } else if (state.status === 'downloading') {
-          scheduleUpdatePoll(500);
-        }
-      })
-      .catch(() => {})
-      .finally(() => { updateRequest = undefined; });
+function acceptUpdateState(state) {
+  updateFailures = 0;
+  if (autoInstallVersion !== state.latest_version || !['downloading', 'ready'].includes(state.status)) {
+    autoInstallVersion = undefined;
   }
+  renderUpdate(state);
+  announceUpdate(state);
+  if (['idle', 'checking'].includes(state.status)) scheduleUpdatePoll(700);
+  else if (state.status === 'downloading') scheduleUpdatePoll(500);
+  else if (!updateLocksStudio()) scheduleUpdatePoll(Math.max(1, state.check_after_seconds ?? 3600) * 1000);
+}
+
+function refreshUpdateStatus(reason = 'poll') {
+  if (updateRequest) return updateRequest;
+  if (reason !== 'poll' && updateLocksStudio()) return;
+  clearTimeout(updatePoll);
+  const manual = reason === 'manual';
+  const force = manual || (reason === 'online' && updateState?.retry_on_connect);
+  if (manual) updateDismissedVersion = undefined;
+  if (force) {
+    checkUpdatesButton.disabled = updateInstallButton.disabled = true;
+    settingsUpdateStatus.textContent = 'Checking GitHub Releases…';
+  }
+  const request = force
+    ? api('/api/update/check', {}, AbortSignal.timeout(12000))
+    : api('/api/update', undefined, AbortSignal.timeout(5000));
+  updateRequest = request.then(state => {
+    acceptUpdateState(state);
+    if (manual && state.error) settingsUpdateStatus.textContent = state.error;
+    else if (manual && state.status === 'up_to_date') notify('Sonder is up to date.');
+  }).catch(error => {
+    updateFailures += 1;
+    if (!force && updateFailures <= 3) {
+      const message = 'Could not refresh update progress. Retrying…';
+      settingsUpdateStatus.textContent = message;
+      updateMessage.textContent = message;
+      scheduleUpdatePoll(1000 * 2 ** (updateFailures - 1));
+    } else {
+      autoInstallVersion = undefined;
+      const message = manual ? error.message : 'Update status unavailable. Sonder will retry automatically.';
+      renderUpdate({...updateState, status: 'error', error: message});
+      scheduleUpdatePoll(60_000);
+    }
+  }).finally(() => { updateRequest = undefined; });
   return updateRequest;
 }
 
-checkUpdatesButton.onclick = async () => {
-  updateDismissedVersion = undefined;
-  checkUpdatesButton.disabled = true;
-  settingsUpdateStatus.textContent = 'Checking GitHub Releases…';
-  try {
-    const state = await api('/api/update/check', {}, AbortSignal.timeout(12000));
-    renderUpdate(state);
-    if (state.status === 'up_to_date') notify('Sonder is up to date.');
-  } catch (error) {
-    settingsUpdateStatus.textContent = error.message;
-  } finally {
-    if (updateState?.status !== 'downloading') checkUpdatesButton.disabled = false;
-  }
-};
+checkUpdatesButton.onclick = () => refreshUpdateStatus('manual');
+window.addEventListener('online', () => refreshUpdateStatus('online'));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshUpdateStatus('resume');
+});
 
 updateInstallButton.onclick = async () => {
-  if (!updateState) return;
-  if (!updateState.can_self_update) {
+  if (!updateState || updateRequest || updateLocksStudio()) return;
+  if (!updateState.can_self_update || !window.chrome?.webview) {
     if (window.chrome?.webview) window.chrome.webview.postMessage('open-release');
     else window.open(updateState.release_url || 'https://github.com/rudra97305-star/Sonder/releases', '_blank', 'noopener');
+    return;
+  }
+  if (linkFetching || importing || modelBusy || watchedJobs.size) {
+    notify('Finish the active track or model setup before updating.');
     return;
   }
   if (updateState.status === 'ready') {
     triggerDesktopInstall(updateState.latest_version);
     return;
   }
-  autoInstallOnReady = true;
-  updateHandoffVersion = undefined;
-  updateInstallButton.disabled = true;
+  clearTimeout(updatePoll);
+  autoInstallVersion = updateState.latest_version;
+  syncStudioControls();
+  checkUpdatesButton.disabled = updateInstallButton.disabled = true;
+  updateDismissButton.hidden = true;
   updateInstallButton.textContent = 'Starting…';
   try {
-    const state = await api('/api/update/install', {}, AbortSignal.timeout(10000));
-    renderUpdate(state);
-    if (state.status === 'downloading') scheduleUpdatePoll(500);
+    updateRequest = api('/api/update/install', {}, AbortSignal.timeout(10000));
+    acceptUpdateState(await updateRequest);
   } catch (error) {
-    autoInstallOnReady = false;
-    updateInstallButton.disabled = false;
-    updateInstallButton.textContent = 'Update now';
-    updateMessage.textContent = error.message;
-    notify(error.message);
+    handleUpdateHandoffError(error.message);
+  } finally {
+    updateRequest = undefined;
   }
 };
 
 updateDismissButton.onclick = () => {
-  autoInstallOnReady = false;
+  autoInstallVersion = undefined;
   if (updateState?.latest_version) updateDismissedVersion = updateState.latest_version;
   updateBanner.hidden = true;
+  $('#updateAnnouncement').textContent = '';
+  document.title = studioTitle;
 };
 
 $('#refresh').onclick = refresh;

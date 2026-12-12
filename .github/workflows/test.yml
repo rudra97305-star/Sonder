@@ -1,0 +1,70 @@
+name: Test Sonder
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            desktop/share/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: 'python -m pip install "--only-binary=:all:" -r requirements-test.txt'
+      - name: Test API, real audio processing with a fake model, and updater
+        run: python -m unittest discover -s tests -v
+      - name: Test Studio polling and desktop messages
+        run: node --test tests/studio.test.cjs
+      - name: Check Windows setup and compile the launcher
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Get-ChildItem desktop -Filter '*.ps1' -Recurse | ForEach-Object {
+            $tokens = $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw ($errors -join "`n") }
+          }
+          python -m pip install "--only-binary=:all:" -r requirements.txt
+          if ($LASTEXITCODE) { throw 'Windows runtime resolution failed.' }
+          python -m pip check
+          if ($LASTEXITCODE) { throw 'Windows runtime dependency check failed.' }
+          python -c "import onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers()"
+          if ($LASTEXITCODE) { throw 'Windows CPU fallback unavailable.' }
+          .\desktop\build.ps1
+          $expected = (Get-Content -Raw VERSION).Trim() + '.0'
+          if ((Get-Item outputs\Sonder.exe).VersionInfo.FileVersion -ne $expected) { throw 'Desktop version mismatch.' }
+      - name: Smoke-test both packaged layouts with verified weights (manual runs only)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: |
+          python -c "from app import model_store; model_store.ensure(download=True)"
+          if ($LASTEXITCODE) { throw 'Could not prepare Kim Vocal 2.' }
+          foreach ($mode in @('installed', 'portable')) {
+            $installed = $mode -eq 'installed'
+            $target = Join-Path $PWD "work\smoke-$mode"
+            .\desktop\stage-app.ps1 -Destination $target -Installed:$installed
+            Push-Location $target
+            try {
+              python -c "import app, asyncio, sys; assert app.SHARE_RUNTIME; assert app.INSTALLED_RUNTIME == (sys.argv[1] == 'installed'); assert asyncio.run(app.prepare_gpu(False)) is not None" $mode
+              if ($LASTEXITCODE) { throw "Could not start Kim Vocal 2 in $mode mode." }
+            } finally { Pop-Location }
+          }

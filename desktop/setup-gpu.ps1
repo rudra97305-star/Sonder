@@ -1,5 +1,5 @@
 param(
-    [string]$UvrInstall = 'D:\Ultimate Vocal Remover',
+    [string]$UvrInstall = $env:SONDER_UVR_INSTALL,
     [switch]$CheckOnly
 )
 
@@ -7,6 +7,12 @@ $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $workspace '.venv310\Scripts\python.exe'
 $runtime = Join-Path $workspace 'vendor\kim-runtime'
+$location = Join-Path $workspace 'data\uvr-install.txt'
+if (-not $UvrInstall -and (Test-Path -LiteralPath $location -PathType Leaf)) {
+    $UvrInstall = [IO.File]::ReadAllText($location).Trim()
+}
+if (-not $UvrInstall) { throw 'Supply -UvrInstall with the path to your Ultimate Vocal Remover installation.' }
+$UvrInstall = (Resolve-Path -LiteralPath $UvrInstall).Path
 $cudaDlls = Join-Path $UvrInstall 'torch\lib'
 $model = Join-Path $UvrInstall 'models\MDX_Net_Models\Kim_Vocal_2.onnx'
 
@@ -18,6 +24,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $cudaDlls 'cudnn64_8.dll') -PathType
 }
 if (-not (Test-Path -LiteralPath $model -PathType Leaf)) {
     throw "The Kim Vocal 2 model was not found at '$model'."
+}
+if ((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash -ne 'CE74EF3B6A6024CE44211A07BE9CF8BC6D87728CC852A68AB34EB8E58CDE9C8B') {
+    throw 'The local Kim Vocal 2 model does not match the expected file.'
 }
 
 if (-not $CheckOnly -and -not (Test-Path -LiteralPath (Join-Path $runtime 'onnxruntime_gpu-1.20.1.dist-info'))) {
@@ -63,4 +72,10 @@ with os.add_dll_directory(str(dlls)):
 $verifyCuda | & $python - $runtime $cudaDlls $model
 if ($LASTEXITCODE -ne 0) {
     throw 'The GPU runtime did not pass the Kim Vocal 2 inference check.'
+}
+
+if (-not $CheckOnly) {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $location) -Force | Out-Null
+    [IO.File]::WriteAllText($location, $UvrInstall, [Text.UTF8Encoding]::new($false))
+    Write-Host "Saved UVR installation for Sonder: $UvrInstall"
 }
