@@ -20,8 +20,6 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("Download and separate tracks in the Sonder desktop studio.")]
 [assembly: AssemblyCompany("Rudra Balpande")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Rudra Balpande")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
-[assembly: AssemblyVersion("1.2.0.0")]
 
 internal static class Desktop
 {
@@ -118,6 +116,8 @@ internal sealed class StudioWindow : Form
     private Process backend;
     private ChildProcessGroup processGroup;
     private WebView2 webView;
+    private NotifyIcon updateNotice;
+    private string notifiedVersion;
     private bool providerBusy;
     private bool updateBusy;
     private Uri serviceUrl;
@@ -215,10 +215,13 @@ internal sealed class StudioWindow : Form
                 try { command = e.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
                 const string prefix = "fetch-spotisaver|";
+                const string updatePrefix = "update-available|";
                 if (command.StartsWith(prefix, StringComparison.Ordinal))
                     FetchSpotiSaver(command.Substring(prefix.Length));
                 else if (command.StartsWith("choose-output|", StringComparison.Ordinal))
                     ChooseOutputFolder(command.Substring("choose-output|".Length));
+                else if (command.StartsWith(updatePrefix, StringComparison.Ordinal))
+                    ShowUpdateNotice(command.Substring(updatePrefix.Length));
                 else if (command == "install-update")
                     InstallStagedUpdate();
                 else if (command == "open-release")
@@ -308,6 +311,11 @@ internal sealed class StudioWindow : Form
             NotifyStudio("spotisaver-error|Paste a Spotify track link.");
             return;
         }
+        if (updateBusy || closing)
+        {
+            NotifyStudio("spotisaver-error|Wait for the update to finish before downloading a track.");
+            return;
+        }
         if (providerBusy) return;
 
         providerBusy = true;
@@ -316,6 +324,7 @@ internal sealed class StudioWindow : Form
         WebView2 browser = null;
         try
         {
+            Directory.CreateDirectory(Path.Combine(dataDirectory, "spotisaver-temp"));
             NotifyStudio("spotisaver-status|Looking up the track in SpotiSaver…");
             var profile = await WaitForProvider(
                 CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDirectory, "spotisaver-webview")),
@@ -354,7 +363,7 @@ internal sealed class StudioWindow : Form
                     operation.TotalBytesToReceive > AudioSizeLimit)
                 {
                     e.Cancel = true;
-                    if (armed && path == null) file.TrySetException(new IOException("SpotiSaver did not offer an MP3 under 128 MB."));
+                    if (armed && path == null) file.TrySetException(new IOException("SpotiSaver did not offer an MP3 within the 128 MiB limit."));
                     return;
                 }
                 var target = Path.Combine(dataDirectory, "spotisaver-temp", Guid.NewGuid().ToString("N") + ".mp3");
@@ -419,13 +428,16 @@ internal sealed class StudioWindow : Form
                 if (path == null) CheckProviderResult(await core.ExecuteScriptAsync(ReadProviderPage));
                 if (download.Elapsed.TotalSeconds >= 150) throw new TimeoutException("SpotiSaver did not finish the download in time.");
             }
-            string filename = System.Text.RegularExpressions.Regex.Replace(
-                await file.Task, @"\s*\(SPOTISAVER\)(?=\.mp3$)", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            // The backend resolves the title from tags and the suggested name,
+            // using the same naming rules as a local import.
+            string filename = await file.Task;
             NotifyStudio("spotisaver-status|MP3 received. Starting separation…");
             keepFile = true;
-            await Task.Run(() => ImportDownloadedAudio(path, filename));
+            // Acknowledgement means the backend now owns a recoverable MP3,
+            // not that the separation itself has already succeeded.
+            string jobId = await Task.Run(() => ImportDownloadedAudio(path, filename));
             keepFile = false;
-            NotifyStudio("spotisaver-imported");
+            NotifyStudio("spotisaver-imported|" + jobId);
         }
         catch (Exception exception)
         {
@@ -455,9 +467,9 @@ internal sealed class StudioWindow : Form
         if (result == "\"multiple\"") throw new IOException("SpotiSaver returned multiple tracks. Paste an individual Spotify track link.");
     }
 
-    private void ImportDownloadedAudio(string path, string name)
+    private string ImportDownloadedAudio(string path, string name)
     {
-        var address = new Uri(serviceUrl, "api/audio/import?name=" + Uri.EscapeDataString(name));
+        var address = new Uri(serviceUrl, "api/audio/import?downloaded=true&name=" + Uri.EscapeDataString(name));
         var request = (HttpWebRequest)WebRequest.Create(address);
         request.Method = "POST";
         request.ContentType = "application/octet-stream";
@@ -472,24 +484,38 @@ internal sealed class StudioWindow : Form
         }
         using (var response = (HttpWebResponse)request.GetResponse())
         {
-            if (response.StatusCode != HttpStatusCode.Accepted) throw new IOException("Sonder did not accept the audio file.");
+            string jobId = response.Headers["X-Sonder-Job"];
+            if (response.StatusCode != HttpStatusCode.Accepted || String.IsNullOrEmpty(jobId))
+                throw new IOException("Sonder did not confirm the saved download.");
+            return jobId;
         }
     }
 
-    private string ReadServiceText(string relativePath)
+    private string ReadServiceText(string relativePath, bool post = false)
     {
         var address = new Uri(serviceUrl, relativePath);
         var request = (HttpWebRequest)WebRequest.Create(address);
-        request.Method = "GET";
+        request.Method = post ? "POST" : "GET";
+        if (post) request.ContentLength = 0;
         request.AllowAutoRedirect = false;
         request.Proxy = null;
-        request.Timeout = 15000;
-        using (var response = (HttpWebResponse)request.GetResponse())
+        request.Timeout = post ? 60000 : 15000;
+        try
         {
-            if (response.StatusCode != HttpStatusCode.OK)
-                throw new IOException("Sonder could not read update details.");
+            using (var response = (HttpWebResponse)request.GetResponse())
             using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
                 return reader.ReadToEnd().Trim();
+        }
+        catch (WebException error)
+        {
+            using (var response = error.Response as HttpWebResponse)
+            {
+                if (response != null && response.StatusCode == HttpStatusCode.Conflict)
+                    throw new IOException("Wait for the current track or setup operation to finish, then retry.");
+                if (response != null && response.StatusCode == HttpStatusCode.NotFound)
+                    throw new IOException("No verified installer is ready. Download the update again.");
+            }
+            throw;
         }
     }
 
@@ -503,6 +529,43 @@ internal sealed class StudioWindow : Form
             foreach (byte value in hash) builder.Append(value.ToString("x2"));
             return builder.ToString();
         }
+    }
+
+    private void ShowUpdateNotice(string version)
+    {
+        if (closing || updateBusy || version == notifiedVersion || version.Length > 32 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(version, @"\A[0-9]+(\.[0-9]+)*\z")) return;
+        if (WindowState != FormWindowState.Minimized && ActiveForm == this) return;
+
+        // Windows may suppress notifications. The banner in Studio stays visible.
+        try
+        {
+            if (updateNotice == null)
+            {
+                updateNotice = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "Sonder" };
+                updateNotice.BalloonTipClicked += ReviewUpdate;
+                updateNotice.Click += ReviewUpdate;
+                updateNotice.BalloonTipClosed += (sender, args) => updateNotice.Visible = false;
+            }
+            updateNotice.Visible = true;
+            updateNotice.ShowBalloonTip(10000, "Sonder v" + version + " is available",
+                "Select to review the update in Sonder.", ToolTipIcon.Info);
+            notifiedVersion = version;
+        }
+        catch (Exception exception)
+        {
+            WriteLog("Update notification: " + exception.Message);
+        }
+    }
+
+    private void ReviewUpdate(object sender, EventArgs args)
+    {
+        if (closing) return;
+        updateNotice.Visible = false;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        // Opening a notification never downloads an installer or restarts Sonder.
+        NotifyStudio("show-update");
     }
 
     private async void OpenReleasePage()
@@ -531,10 +594,16 @@ internal sealed class StudioWindow : Form
     private async void InstallStagedUpdate()
     {
         if (updateBusy || closing || serviceUrl == null) return;
+        if (providerBusy)
+        {
+            NotifyStudio("update-error|Wait for the track download to finish before updating.");
+            return;
+        }
         updateBusy = true;
+        string error = null;
         try
         {
-            string handoff = await Task.Run(() => ReadServiceText("api/update/staged"));
+            string handoff = await Task.Run(() => ReadServiceText("api/update/staged", true));
             int separator = handoff.IndexOf('|');
             if (separator <= 0 || separator >= handoff.Length - 1)
                 throw new IOException("No verified update installer is ready.");
@@ -560,33 +629,40 @@ internal sealed class StudioWindow : Form
                 throw new IOException("Update installer failed SHA-256 verification.");
             if (closing) return;
 
-            closing = true;
-            WriteLog("Installing verified update: " + fullPath);
-            await Task.Run(() => StopBackend(4000));
-            if (webView != null)
-            {
-                webView.Dispose();
-                webView = null;
-            }
-            Process.Start(new ProcessStartInfo(
+            // Leave Studio and the backend intact if Windows refuses to start
+            // the installer. On success OnFormClosed shuts the service down.
+            WriteLog("Starting verified update: " + fullPath);
+            using (var installer = Process.Start(new ProcessStartInfo(
                 fullPath,
                 "/SP- /SILENT /NORESTART /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /AUTOUPDATE=1")
             {
                 UseShellExecute = true,
                 WorkingDirectory = Path.GetDirectoryName(fullPath)
-            });
-            Close();
+            }))
+            {
+                if (installer == null) throw new IOException("Windows could not launch the update installer.");
+            }
         }
         catch (Exception exception)
         {
-            closing = false;
-            WriteLog("Update install: " + exception.Message);
-            NotifyStudio("update-error|" + exception.Message);
+            error = exception.Message;
+            WriteLog("Update install: " + error);
         }
-        finally
+        if (error == null)
         {
-            updateBusy = false;
+            closing = true;
+            Close();
+            return;
         }
+
+        // .NET Framework's C# 5 compiler cannot await inside a catch block.
+        try { await Task.Run(() => ReadServiceText("api/update/cancel", true)); }
+        catch (Exception exception) { WriteLog("Cancel update: " + exception.Message); }
+        updateBusy = false;
+        if (closing) return;
+        NotifyStudio("update-error|" + error);
+        MessageBox.Show(this, error + "\r\n\r\nYou can retry the update or continue using Sonder.",
+            "Update could not start", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void StartBackend()
@@ -690,6 +766,7 @@ internal sealed class StudioWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs args)
     {
         closing = true;
+        if (updateNotice != null) updateNotice.Dispose();
         StopBackend(2500);
         base.OnFormClosed(args);
     }

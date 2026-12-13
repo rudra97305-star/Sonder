@@ -16,14 +16,9 @@ $python = (Resolve-Path -LiteralPath $BuildPython).Path
 $embedded = (Resolve-Path -LiteralPath $EmbeddedPython).Path
 $vc = (Resolve-Path -LiteralPath $VCRedistributable).Path
 $webView = (Resolve-Path -LiteralPath $WebViewBootstrap).Path
-$modelRelative = 'vendor\uvr-headless-master\models\MDX_Net_Models\Kim_Vocal_2.onnx'
-$modelSource = Join-Path $workspace $modelRelative
 
 if ((Get-FileHash -LiteralPath $embedded -Algorithm SHA256).Hash -ne '608619F8619075629C9C69F361352A0DA6ED7E62F83A0E19C63E0EA32EB7629D') {
     throw 'Expected the official embedded Python 3.10.11 x64 archive.'
-}
-if ((Get-FileHash -LiteralPath $modelSource -Algorithm SHA256).Hash -ne 'CE74EF3B6A6024CE44211A07BE9CF8BC6D87728CC852A68AB34EB8E58CDE9C8B') {
-    throw 'The Kim Vocal 2 model does not match the expected file.'
 }
 foreach ($asset in @($vc, $webView)) {
     $signature = Get-AuthenticodeSignature -LiteralPath $asset
@@ -39,21 +34,13 @@ $payload = Join-Path $job 'payload'
 $artwork = Join-Path $job 'artwork'
 $runtime = Join-Path $payload '.python310'
 $packages = Join-Path $runtime 'Lib\site-packages'
-$desktop = Join-Path $payload 'desktop'
-$modelDestination = Join-Path $payload $modelRelative
 $output = Join-Path $workspace 'outputs'
-New-Item -ItemType Directory -Force -Path $desktop,$artwork,$packages,$output,(Split-Path -Parent $modelDestination) | Out-Null
+New-Item -ItemType Directory -Force -Path $artwork,$packages,$output | Out-Null
 
 $appVersion = (Get-Content -LiteralPath (Join-Path $workspace 'VERSION') -Raw).Trim()
 if (-not $appVersion) { throw 'VERSION file is empty or missing.' }
 
-Copy-Item -LiteralPath (Join-Path $workspace 'app.py'),(Join-Path $workspace 'kim_engine.py'),(Join-Path $workspace 'updater.py'),(Join-Path $workspace 'VERSION'),(Join-Path $workspace 'LICENSE'),(Join-Path $workspace 'NOTICE') -Destination $payload
-Copy-Item -LiteralPath (Join-Path $workspace 'static') -Destination $payload -Recurse
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backend.py') -Destination $desktop
-Set-Content -LiteralPath (Join-Path $desktop 'shared-runtime.txt') -Value 'Use DirectML with CPU fallback.' -Encoding ascii
-Set-Content -LiteralPath (Join-Path $desktop 'installed-runtime.txt') -Value 'Installed by Sonder Setup.' -Encoding ascii
-Copy-Item -LiteralPath $modelSource -Destination $modelDestination
-Copy-Item -LiteralPath (Join-Path $workspace 'vendor\uvr-headless-master\LICENSE') -Destination (Join-Path $payload 'vendor\uvr-headless-master')
+& (Join-Path $PSScriptRoot 'stage-app.ps1') -Destination $payload -Installed
 
 Write-Host 'Preparing the bundled Python and audio libraries...'
 Expand-Archive -LiteralPath $embedded -DestinationPath $runtime -Force
@@ -84,4 +71,5 @@ if ($LASTEXITCODE -ne 0) { throw 'The Windows installer did not compile.' }
 
 $installer = Join-Path $output 'Sonder-Setup.exe'
 Move-Item -LiteralPath (Join-Path $job 'Sonder-Setup.exe') -Destination $installer -Force
-Get-Item -LiteralPath $installer | Select-Object FullName, Length
+Get-Item -LiteralPath $installer | Select-Object -Property @('FullName', 'Length')
+Get-FileHash -LiteralPath $installer -Algorithm SHA256

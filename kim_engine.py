@@ -7,6 +7,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryFile
 from threading import Lock
 
 SAMPLE_RATE = 44_100
@@ -18,17 +19,18 @@ COMPENSATION = 1.009
 CHUNK_SIZE = HOP_SIZE * (FRAMES - 1)
 TRIM = FFT_SIZE // 2
 STEP = CHUNK_SIZE - 2 * TRIM
-CUDA_DLLS = Path(r"D:\Ultimate Vocal Remover\torch\lib")
+MAX_AUDIO_SECONDS = 60 * 60
+BYTES_PER_FRAME = 2 * 4  # stereo f32le
 _model_lock = Lock()
 _dll_directories = []
 _engine: KimEngine | None = None
 
 
-def open_engine(model: Path, runtime: Path, allow_cpu: bool = False) -> KimEngine:
+def open_engine(model: Path, runtime: Path, allow_cpu: bool = False, cuda_dlls: Path | None = None) -> KimEngine:
     global _engine
     with _model_lock:
         if _engine is None:
-            _engine = KimEngine(model, runtime, allow_cpu)
+            _engine = KimEngine(model, runtime, allow_cpu, cuda_dlls)
         return _engine
 
 
@@ -42,9 +44,9 @@ class MdxStft:
         self._window = np.hanning(FFT_SIZE + 1)[:-1].astype(np.float32)
         self._frame_starts = range(0, CHUNK_SIZE + 1, HOP_SIZE)
         self._weights = np.zeros(CHUNK_SIZE + FFT_SIZE, dtype=np.float32)
-        squared_window = self._window ** 2
+        squared_window = self._window**2
         for start in self._frame_starts:
-            self._weights[start:start + FFT_SIZE] += squared_window
+            self._weights[start : start + FFT_SIZE] += squared_window
 
     def forward(self, block):
         np = self._np
@@ -62,13 +64,13 @@ class MdxStft:
         frames = self._fft.irfft(transformed, n=FFT_SIZE, workers=2) * self._window
         wave = self._np.zeros((2, CHUNK_SIZE + FFT_SIZE), dtype=self._np.float32)
         for index, start in enumerate(self._frame_starts):
-            wave[:, start:start + FFT_SIZE] += frames[:, index, :]
+            wave[:, start : start + FFT_SIZE] += frames[:, index, :]
         center = slice(TRIM, TRIM + CHUNK_SIZE)
         return wave[:, center] / self._weights[center]
 
 
 class KimEngine:
-    def __init__(self, model: Path, runtime: Path, allow_cpu: bool = False):
+    def __init__(self, model: Path, runtime: Path, allow_cpu: bool = False, cuda_dlls: Path | None = None):
         import numpy as np
 
         self._np = np
@@ -76,11 +78,11 @@ class KimEngine:
         self._window = np.hanning(CHUNK_SIZE).astype(np.float32)
         self._inference_lock = Lock()
 
-        if runtime.is_dir():
+        if cuda_dlls and runtime.is_dir():
             sys.path.insert(0, str(runtime))
-        if not allow_cpu and sys.platform == "win32" and CUDA_DLLS.is_dir():
-            _dll_directories.append(os.add_dll_directory(str(CUDA_DLLS)))
-            os.environ["PATH"] = str(CUDA_DLLS) + os.pathsep + os.environ.get("PATH", "")
+        if cuda_dlls and sys.platform == "win32" and cuda_dlls.is_dir():
+            _dll_directories.append(os.add_dll_directory(str(cuda_dlls)))
+            os.environ["PATH"] = str(cuda_dlls) + os.pathsep + os.environ.get("PATH", "")
 
         import onnxruntime as ort
 
@@ -120,46 +122,94 @@ class KimEngine:
         raise RuntimeError(f"Kim Vocal 2 could not start an inference session. {detail}")
 
     def separate(
-        self, ffmpeg: str, source: Path, vocals: Path, instrumental: Path,
+        self,
+        ffmpeg: str,
+        source: Path,
+        vocals: Path,
+        instrumental: Path,
         report: Callable[[int], None],
     ) -> None:
         import soundfile as sf
 
+        # Use a seekable scratch file instead of buffering an entire decoded
+        # track in subprocess.stdout. Decode one extra frame to detect overflow
+        # without silently truncating a long track or trusting its metadata.
+        limit = MAX_AUDIO_SECONDS * SAMPLE_RATE
+        with self._inference_lock, TemporaryFile(dir=vocals.parent) as pcm:
+            decoded = subprocess.run(
+                [
+                    ffmpeg,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(source),
+                    "-map",
+                    "0:a:0",
+                    "-ac",
+                    "2",
+                    "-af",
+                    f"aresample={SAMPLE_RATE},atrim=end_sample={limit + 1}",
+                    "-f",
+                    "f32le",
+                    "pipe:1",
+                ],
+                stdout=pcm,
+                stderr=subprocess.PIPE,
+                timeout=180,
+                check=False,
+            )
+            frames, remainder = divmod(pcm.seek(0, os.SEEK_END), BYTES_PER_FRAME)
+            if decoded.returncode or not frames or remainder:
+                detail = decoded.stderr.decode("utf-8", errors="replace").strip()[-1200:]
+                raise RuntimeError(f"Could not decode the audio. {detail}")
+            if frames > limit:
+                raise ValueError(f"Choose a track no longer than {MAX_AUDIO_SECONDS // 60} minutes.")
+
+            options = {"mode": "w", "samplerate": SAMPLE_RATE, "channels": 2, "subtype": "FLOAT"}
+            with sf.SoundFile(vocals, **options) as voice, sf.SoundFile(instrumental, **options) as backing:
+                self._separate_pcm(pcm, frames, voice, backing, report)
+
+    def _separate_pcm(self, pcm, frames: int, voice, backing, report: Callable[[int], None]) -> None:
+        """UVR-style overlap-add, retaining only the unfinished tail of each block."""
         np = self._np
-        decoded = subprocess.run(
-            [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
-             "-map", "0:a:0", "-ac", "2", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
-            capture_output=True,
-            timeout=180,
-        )
-        if decoded.returncode or not decoded.stdout:
-            detail = decoded.stderr.decode("utf-8", errors="replace").strip()[-1200:]
-            raise RuntimeError(f"Could not decode the downloaded audio. {detail}")
-        mix = np.frombuffer(decoded.stdout, dtype="<f4").reshape(-1, 2).T
-        padded = np.pad(mix, ((0, 0), (TRIM, STEP + TRIM - mix.shape[1] % STEP)))
-        result = np.zeros_like(padded)
-        weights = np.zeros(padded.shape[1], dtype=np.float32)
-        chunk_count = (padded.shape[1] + STEP - 1) // STEP
+        overlap = CHUNK_SIZE - STEP
+        tail = np.zeros((2, overlap), dtype=np.float32)
+        tail_weights = np.zeros(overlap, dtype=np.float32)
+        # Preserve MDX's left trim and final window shape, skipping blocks that
+        # are entirely right padding. No array here grows with the track length.
+        padded_length = (frames // STEP + 1) * STEP + 2 * TRIM
+        chunk_count = (TRIM + frames + STEP - 1) // STEP
         report(0)
+        for index in range(chunk_count):
+            start = index * STEP
+            length = min(CHUNK_SIZE, padded_length - start)
+            first = max(0, start - TRIM)
+            last = min(frames, start - TRIM + CHUNK_SIZE)
+            left = max(0, TRIM - start)
+            pcm.seek(first * BYTES_PER_FRAME)
+            audio = pcm.read((last - first) * BYTES_PER_FRAME)
+            block = np.zeros((2, CHUNK_SIZE), dtype=np.float32)
+            block[:, left : left + last - first] = np.frombuffer(audio, dtype="<f4").reshape(-1, 2).T
 
-        # Match UVR's MDX framing, frequency trim, and overlap-add. The
-        # instrumental is the mix minus the compensated vocal estimate.
-        with self._inference_lock:
-            for index, start in enumerate(range(0, padded.shape[1], STEP), start=1):
-                end = min(start + CHUNK_SIZE, padded.shape[1])
-                length = end - start
-                block = np.zeros((2, CHUNK_SIZE), dtype=np.float32)
-                block[:, :length] = padded[:, start:end]
-                spectrum = self._stft.forward(block)
-                spectrum[:, :, :3, :] = 0
-                estimate = self._session.run(None, {self._input_name: spectrum})[0]
-                wave = self._stft.inverse(estimate)[:, :length]
-                window = self._window if length == CHUNK_SIZE else np.hanning(length).astype(np.float32)
-                result[:, start:end] += wave * window
-                weights[start:end] += window
-                report(index * 100 // chunk_count)
+            spectrum = self._stft.forward(block)
+            spectrum[:, :, :3, :] = 0
+            estimate = self._session.run(None, {self._input_name: spectrum})[0]
+            wave = self._stft.inverse(estimate)[:, :length]
+            weights = self._window.copy() if length == CHUNK_SIZE else np.hanning(length).astype(np.float32)
+            result = wave * weights
+            result[:, :overlap] += tail
+            weights[:overlap] += tail_weights
 
-        samples = slice(TRIM, TRIM + mix.shape[1])
-        voice = result[:, samples] / weights[samples] * COMPENSATION
-        sf.write(vocals, voice.T, SAMPLE_RATE, subtype="FLOAT")
-        sf.write(instrumental, (mix - voice).T, SAMPLE_RATE, subtype="FLOAT")
+            # Samples before the next step are final. The instrumental is the
+            # original mix minus the compensated vocal estimate, before encoding.
+            span = slice(left, min(STEP, TRIM + frames - start))
+            vocal = result[:, span] / weights[span] * COMPENSATION
+            if not np.isfinite(vocal).all():
+                raise RuntimeError("The separation model returned invalid audio.")
+            voice.write(vocal.T)
+            backing.write((block[:, span] - vocal).T)
+            tail = result[:, STEP:].copy()
+            tail_weights = weights[STEP:].copy()
+            report((index + 1) * 100 // chunk_count)

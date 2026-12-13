@@ -37,7 +37,6 @@ New-Item -ItemType Directory -Path $packages -Force | Out-Null
     '.',
     'Lib\site-packages',
     '..',
-    '..\vendor\uvr-headless-master',
     'import site'
 ) | Set-Content -LiteralPath (Join-Path $runtime 'python310._pth') -Encoding ascii
 
@@ -46,9 +45,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $packages 'pip\__init__.py') -PathTy
     [IO.Compression.ZipFile]::ExtractToDirectory($pipWheel, $packages)
 }
 Invoke-Checked $python @('-X', 'utf8', '-c', 'import struct, sys; raise SystemExit(sys.version_info[:2] != (3, 10) or struct.calcsize(''P'') != 8)')
-if (-not (Test-Path -LiteralPath (Join-Path $root 'vendor\uvr-headless-master\uvr_headless\cli.py'))) {
-    throw 'Sonder is missing files. Extract the entire updated ZIP and rerun setup.'
-}
 
 $healthCheck = Join-Path $PSScriptRoot 'check-runtime.py'
 & $python $healthCheck --msvc-only
@@ -75,28 +71,29 @@ function Test-InstalledPackage {
     return $LASTEXITCODE -eq 0
 }
 
-$missing = @(@('fastapi', 'uvicorn', 'numpy', 'scipy', 'soundfile', 'imageio-ffmpeg') | Where-Object { -not (Test-InstalledPackage $_) })
-if ($missing.Count -eq 0) {
-    Write-Host 'Python packages are already installed. No downloads needed.'
-} else {
-    Write-Host 'Installing audio, GPU, and app dependencies...'
-    Invoke-Checked $python @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-warn-script-location', '-r', 'requirements.txt')
+# pip compares all pins on every run. Matching installations are reused
+# offline; an older ZIP's installed package names alone are not sufficient.
+Write-Host 'Checking the pinned audio and app dependencies...'
+$install = @('-m', 'pip', 'install', '--disable-pip-version-check', '--only-binary=:all:', '--no-warn-script-location')
+Invoke-Checked $python ($install + @('-r', 'requirements.txt'))
+$provider = 'onnxruntime-directml'
+if (Test-InstalledPackage 'onnxruntime') {
+    if (Test-InstalledPackage 'onnxruntime-directml') {
+        throw 'Both ONNX Runtime providers are installed. Extract the ZIP to a clean folder and retry.'
+    }
+    $provider = 'onnxruntime'
 }
-if (-not (Test-InstalledPackage 'onnxruntime-directml') -and -not (Test-InstalledPackage 'onnxruntime')) {
-    Write-Host 'Installing ONNX Runtime...'
-    Invoke-Checked $python @('-m', 'pip', 'install', '--disable-pip-version-check', 'onnxruntime-directml==1.23.0')
-}
+Invoke-Checked $python ($install + @("$provider==1.23.0"))
 
 & $python $healthCheck
 $runtimeExit = $LASTEXITCODE
 if ($runtimeExit -eq 11 -and (Test-InstalledPackage 'onnxruntime-directml')) {
     Write-Host 'DirectML could not load. Switching to the CPU runtime...'
     Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'onnxruntime-directml')
-    Invoke-Checked $python @('-m', 'pip', 'install', '--disable-pip-version-check', 'onnxruntime==1.23.0')
+    Invoke-Checked $python ($install + @('onnxruntime==1.23.0'))
     & $python $healthCheck
     $runtimeExit = $LASTEXITCODE
 }
 if ($runtimeExit -ne 0) { throw 'A native audio dependency could not load. See the Python error above.' }
 
-& $python -X utf8 -m uvr_headless.cli list-models *> $null
-if ($LASTEXITCODE -ne 0) { throw 'The bundled separation files could not load. Extract the updated ZIP again.' }
+Invoke-Checked $python @('-m', 'pip', 'check')
