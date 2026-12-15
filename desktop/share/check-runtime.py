@@ -25,9 +25,15 @@ except Exception:
 
 try:
     import soundfile
-    from scipy import fft
     from imageio_ffmpeg import get_ffmpeg_exe
+    from scipy import fft
 
+    from app import model_store
+
+    if not soundfile.check_format("WAV", "FLOAT"):
+        raise RuntimeError("Audio runtime lacks float WAV support.")
+    if not model_store.installed():
+        raise RuntimeError("Kim Vocal 2 is missing or damaged.")
     get_ffmpeg_exe()
     fft.rfft([1.0, 0.0])
 except Exception:

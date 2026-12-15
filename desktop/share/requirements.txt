@@ -1,6 +1,36 @@
-fastapi>=0.115,<1
-uvicorn>=0.30,<1
+# Shared lock for the Windows installer, portable ZIP and source workspace.
+# The appropriate ONNX Runtime provider is selected separately.
+fastapi==0.128.0
+uvicorn==0.40.0
 numpy==1.26.4
 scipy==1.15.3
-soundfile>=0.12,<1
-imageio-ffmpeg>=0.6,<0.7
+soundfile==0.13.1
+tinytag==2.3.2
+imageio-ffmpeg==0.6.0
+
+# Server dependencies
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.12.1
+click==8.3.1
+colorama==0.4.6; sys_platform == "win32"
+exceptiongroup==1.3.1; python_version < "3.11"
+h11==0.16.0
+idna==3.11
+pydantic==2.12.5
+pydantic-core==2.41.5
+starlette==0.50.0
+typing-extensions==4.15.0
+typing-inspection==0.4.2
+
+# Native audio and inference dependencies
+cffi==2.0.0
+coloredlogs==15.0.1
+flatbuffers==25.12.19
+humanfriendly==10.0
+mpmath==1.3.0
+packaging==25.0
+protobuf==6.33.5
+pycparser==2.23
+pyreadline3==3.5.4; sys_platform == "win32"
+sympy==1.14.0

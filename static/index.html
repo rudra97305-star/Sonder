@@ -6,7 +6,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
   <meta name="theme-color" content="#151916">
-  <link rel="stylesheet" href="/static/style.css?v=updater">
+  <link rel="stylesheet" href="/static/style.css?v=updates">
 </head>
 <body>
   <div class="app-shell">
@@ -20,7 +20,8 @@
 
     <main class="main">
       <header class="topbar"><div class="crumb">STUDIO <span>/</span> NEW SESSION</div><button class="connection" id="connection"><i></i><span>Settings</span></button></header>
-      <section class="update-banner" id="updateBanner" hidden aria-live="polite">
+      <div class="sr-only" id="updateAnnouncement" role="status"></div>
+      <section class="update-banner" id="updateBanner" hidden aria-labelledby="updateTitle" tabindex="-1">
         <div class="update-copy">
           <div class="eyebrow"><span>✳</span> <span id="updateEyebrow">UPDATE AVAILABLE</span></div>
           <h2 id="updateTitle">A new version of Sonder is ready</h2>
@@ -41,7 +42,7 @@
         <div class="step-title"><span class="step">01</span><div><h2>Get a track</h2><p>Spotify track links</p></div></div>
         <form id="searchForm"><div class="search-row"><span class="search-icon">↗</span><input id="query" type="url" aria-label="Spotify track link" placeholder="Paste a Spotify track link" autocomplete="off"><button type="submit" id="separateLink">Download &amp; separate</button></div></form>
         <div class="hint">Pasting a track link starts the download and separation automatically.</div>
-        <label class="audio-drop" id="audioDrop">Choose an audio file or drop it here <input type="file" id="audioFile" accept="audio/*,.mp3,.flac,.m4a,.wav,.ogg,.aiff,.aif,.aac,.opus,.wma" class="sr-only"></label>
+        <label class="audio-drop" id="audioDrop">Choose an audio file or drop it here <span>128 MiB · 60 min max</span><input type="file" id="audioFile" accept="audio/*,.mp3,.flac,.m4a,.wav,.ogg,.aiff,.aif,.aac,.opus,.wma" class="sr-only"></label>
         <p id="studioStatus" role="status"></p>
       </section>
 
@@ -51,7 +52,7 @@
       <footer>MADE FOR LISTENING CLOSER <span>·</span> SONDER AUDIO STUDIO</footer>
     </main>
 
-    <aside class="right-rail"><div class="rail-art"><div class="art-noise"></div><div class="art-circle"><div class="art-core">✳</div></div><span class="art-caption">THE SPACE<br>BETWEEN NOTES</span></div><div class="rail-note"><div class="eyebrow">IN YOUR FOLDER</div><h3>One song.<br>Two perspectives.</h3><div class="folder-line"><span>⌁</span><span>Song name/<small>Original, vocals, instrumental<br>320 kbps MP3</small></span></div></div><div class="rail-footer">BUILT TO STAY ON YOUR DEVICE<br><span>✳ &nbsp;<span id="appVersion">Sonder v1.2.0</span></span></div></aside>
+    <aside class="right-rail"><div class="rail-art"><div class="art-noise"></div><div class="art-circle"><div class="art-core">✳</div></div><span class="art-caption">THE SPACE<br>BETWEEN NOTES</span></div><div class="rail-note"><div class="eyebrow">IN YOUR FOLDER</div><h3>One song.<br>Two perspectives.</h3><div class="folder-line"><span>⌁</span><span>Song title/<small>Song title.mp3<br>Song title (Vocals).mp3<br>Song title (Instrumental).mp3</small></span></div></div><div class="rail-footer">BUILT TO STAY ON YOUR DEVICE<br><span>✳ &nbsp;<span id="appVersion">Sonder</span></span></div></aside>
   </div>
 
   <div class="modal-backdrop" id="settingsModal" hidden>
@@ -65,7 +66,7 @@
           <button type="button" class="outline" id="browseOutput">Browse…</button>
           <button type="submit" class="outline" id="saveOutput">Save</button>
         </div>
-        <p class="modal-foot" id="outputMessage" role="status">Each song gets its own folder here.</p>
+        <p class="modal-foot" id="outputMessage" role="status">Existing tracks are kept. Repeat names get a numbered folder.</p>
       </form>
       <div class="divider"></div>
       <div class="model-row">
@@ -79,11 +80,15 @@
       </div>
       <div class="divider"></div>
       <div class="model-row">
-        <div><b id="settingsVersion">Sonder v1.2.0</b><small id="settingsUpdateStatus" role="status">Checking for updates…</small></div>
+        <div>
+          <b id="settingsVersion">Sonder</b>
+          <small id="settingsUpdateStatus" role="status">Checking for updates…</small>
+          <button type="button" class="text-button" id="reviewUpdateButton" hidden>Review update →</button>
+        </div>
         <button type="button" class="outline" id="checkUpdatesButton">Check for updates</button>
       </div>
     </div>
   </div>
-  <div id="toast" class="toast" hidden></div>
-  <script src="/static/app.js?v=updater"></script>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/static/app.js?v=updates"></script>
 </body></html>

@@ -89,7 +89,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--green); outline
   gap: 18px;
   box-shadow: 0 10px 28px #060a0526;
 }
-.update-copy { flex: 1; min-width: 0; }
+.update-banner:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+#reviewUpdateButton { display: block; padding: 0; margin-top: 8px; color: var(--green); }
+#reviewUpdateButton:hover { text-decoration: underline; }
+.update-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .update-copy .eyebrow { color: var(--green); margin-bottom: 6px; }
 .update-copy h2 { font: 500 18px var(--serif); margin: 0 0 4px; color: var(--ink); }
 .update-copy p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
@@ -108,6 +111,20 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--green); outline
   .search-row button span { display: none; }
   .track button { white-space: normal; }
   .modal { padding: 24px; }
+}
+
+.audio-drop { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.audio-drop span { margin-left: auto; font: 10px var(--mono); color: var(--muted); }
+.audio-drop[aria-disabled="true"] { opacity: .62; cursor: default; }
+.job-failed .job-state { color: var(--peach); }
+.saved-copy { display: block; margin-top: 5px; color: var(--green); cursor: help; }
+.job-actions { display: flex; align-items: center; gap: 10px; }
+.job-actions .outline { padding: 6px 12px; }
+.job-actions .text-button:hover { color: var(--peach); }
+@media (max-width: 520px) {
+  .audio-drop span { width: 100%; }
+  .job-failed { align-items: flex-start; flex-direction: column; }
+  .job-failed .job-state { justify-items: start; text-align: left; }
 }
 
 .hero p a { color: var(--green); text-underline-offset: 3px; }

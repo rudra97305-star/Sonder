@@ -30,8 +30,8 @@ def main():
 
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     # Load native FFT and audio libraries before the separation worker starts.
-    from scipy import fft
-    import soundfile
+    import soundfile  # noqa: F401
+    from scipy import fft  # noqa: F401
 
     server = DesktopServer(uvicorn.Config(
         "app:app",

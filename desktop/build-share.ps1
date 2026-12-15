@@ -23,47 +23,15 @@ if ((Get-FileHash -LiteralPath $vc -Algorithm SHA256).Hash -ne '9C02C9ED120F671B
     throw 'Expected the official Microsoft x64 Visual C++ Redistributable shipped with this setup.'
 }
 
-$uvrSource = Join-Path $workspace 'vendor\uvr-headless-master'
-$modelFile = 'models\MDX_Net_Models\Kim_Vocal_2.onnx'
-$modelPath = Join-Path $uvrSource $modelFile
-if (-not (Test-Path -LiteralPath $modelPath -PathType Leaf) -or
-    (Get-FileHash -LiteralPath $modelPath -Algorithm SHA256).Hash -ne 'CE74EF3B6A6024CE44211A07BE9CF8BC6D87728CC852A68AB34EB8E58CDE9C8B') {
-    throw 'The expected Kim Vocal 2 model is missing or damaged.'
-}
-
 $staging = Join-Path $workspace ('work\share-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $package = Join-Path $staging 'Sonder'
 $desktop = Join-Path $package 'desktop'
 $installers = Join-Path $package 'installers'
-New-Item -ItemType Directory -Path $package,$desktop,$installers -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $workspace 'app.py'),(Join-Path $workspace 'kim_engine.py'),(Join-Path $workspace 'updater.py'),(Join-Path $workspace 'VERSION'),(Join-Path $workspace 'LICENSE'),(Join-Path $workspace 'NOTICE') -Destination $package
-Copy-Item -LiteralPath (Join-Path $workspace 'static') -Destination $package -Recurse
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'backend.py'),(Join-Path $PSScriptRoot 'share\setup-share.ps1'),(Join-Path $PSScriptRoot 'share\check-runtime.py') -Destination $desktop
-Set-Content -LiteralPath (Join-Path $desktop 'shared-runtime.txt') -Value 'Allow CPU fallback if GPU inference is unavailable.' -Encoding ascii
+New-Item -ItemType Directory -Path $installers -Force | Out-Null
+& (Join-Path $PSScriptRoot 'stage-app.ps1') -Destination $package
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'share\setup-share.ps1'),(Join-Path $PSScriptRoot 'share\check-runtime.py') -Destination $desktop
 foreach ($name in @('Setup Sonder.cmd', 'READ ME.txt', 'requirements.txt')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "share\$name") -Destination $package
-}
-
-# Ship the UVR source needed for MDX inference, its license, and the model.
-$uvrFiles = @(
-    'LICENSE',
-    'gui_data\constants.py',
-    'gui_data\model_manual_download.json',
-    'lib_v5\tfc_tdf_v3.py',
-    'lib_v5\vr_network\model_param_init.py',
-    $modelFile,
-    'models\MDX_Net_Models\model_data\model_name_mapper.json',
-    'uvr_headless\__init__.py',
-    'uvr_headless\cli.py',
-    'uvr_headless\headless_root.py',
-    'uvr_headless\core\__init__.py',
-    'uvr_headless\core\model_data.py'
-)
-$uvrPackage = Join-Path $package 'vendor\uvr-headless-master'
-foreach ($relativeFile in $uvrFiles) {
-    $destination = Join-Path $uvrPackage $relativeFile
-    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $uvrSource $relativeFile) -Destination $destination
 }
 
 Copy-Item -LiteralPath $installer -Destination (Join-Path $installers 'python-3.10.11-amd64.exe')
@@ -79,4 +47,4 @@ if ($WebViewSdkRoot) { $shareBuild['WebViewSdkRoot'] = $WebViewSdkRoot }
 
 $zip = Join-Path $workspace 'outputs\Sonder-for-Windows.zip'
 Compress-Archive -LiteralPath $package -DestinationPath $zip -Force
-Get-Item -LiteralPath $zip | Select-Object FullName, Length
+Get-Item -LiteralPath $zip | Select-Object -Property @('FullName', 'Length')
