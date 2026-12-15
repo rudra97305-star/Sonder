@@ -223,6 +223,8 @@ internal sealed class StudioWindow : Form
                     InstallStagedUpdate();
                 else if (command == "open-release")
                     OpenReleasePage();
+                else if (command == "open-tunefab")
+                    OpenTuneFabPage();
             };
             core.NavigationCompleted += (s, e) =>
             {
@@ -316,10 +318,10 @@ internal sealed class StudioWindow : Form
         WebView2 browser = null;
         try
         {
-            NotifyStudio("spotisaver-status|Looking up the track in SpotiSaver…");
+            NotifyStudio("spotisaver-status|Looking up the track…");
             var profile = await WaitForProvider(
                 CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDirectory, "spotisaver-webview")),
-                25, "SpotiSaver could not start.");
+                25, "The download service could not start.");
             if (closing) return;
 
             // Keep the provider in a separate WebView with no bridge to the
@@ -329,7 +331,7 @@ internal sealed class StudioWindow : Form
             browser.SendToBack();
             var initialize = browser.EnsureCoreWebView2Async(profile);
             if (await Task.WhenAny(initialize, Task.Delay(25000)) != initialize)
-                throw new TimeoutException("SpotiSaver could not open in the background.");
+                throw new TimeoutException("The download service could not open in the background.");
             await initialize;
             if (closing) return;
             var core = browser.CoreWebView2;
@@ -354,7 +356,7 @@ internal sealed class StudioWindow : Form
                     operation.TotalBytesToReceive > AudioSizeLimit)
                 {
                     e.Cancel = true;
-                    if (armed && path == null) file.TrySetException(new IOException("SpotiSaver did not offer an MP3 under 128 MB."));
+                    if (armed && path == null) file.TrySetException(new IOException("The download service did not offer an MP3 under 128 MB."));
                     return;
                 }
                 var target = Path.Combine(dataDirectory, "spotisaver-temp", Guid.NewGuid().ToString("N") + ".mp3");
@@ -369,14 +371,14 @@ internal sealed class StudioWindow : Form
                 {
                     if (operation.State == CoreWebView2DownloadState.Completed) file.TrySetResult(name);
                     else if (operation.State == CoreWebView2DownloadState.Interrupted)
-                        file.TrySetException(new IOException("SpotiSaver's download was interrupted."));
+                        file.TrySetException(new IOException("The MP3 download was interrupted."));
                 };
             };
 
             core.Navigate(ProviderPage);
-            if (!await WaitForProvider(loaded.Task, 30, "SpotiSaver did not open in time."))
-                throw new IOException("SpotiSaver did not load. Try again later.");
-            if (!IsSpotiSaver(core.Source)) throw new IOException("SpotiSaver did not open as expected.");
+            if (!await WaitForProvider(loaded.Task, 30, "The download service did not open in time."))
+                throw new IOException("The download service did not load. Try again later.");
+            if (!IsSpotiSaver(core.Source)) throw new IOException("The download service did not open as expected.");
 
             // The URL was reduced to a fixed Spotify host and 22-character ID.
             // Submit the normal page form so its checks and limits still apply.
@@ -389,7 +391,7 @@ internal sealed class StudioWindow : Form
                 form.requestSubmit();
                 return true;
             })()");
-            if (submitted != "true") throw new IOException("SpotiSaver's form was unavailable. Try again later.");
+            if (submitted != "true") throw new IOException("The track lookup form was unavailable. Try again later.");
 
             var lookup = Stopwatch.StartNew();
             while (true)
@@ -397,12 +399,12 @@ internal sealed class StudioWindow : Form
                 string result = await core.ExecuteScriptAsync(ReadProviderPage);
                 CheckProviderResult(result);
                 if (result == "\"ready\"") break;
-                if (lookup.Elapsed.TotalSeconds >= 50) throw new TimeoutException("SpotiSaver did not find this track in time.");
+                if (lookup.Elapsed.TotalSeconds >= 50) throw new TimeoutException("The track lookup timed out.");
                 await Task.Delay(450);
                 if (closing) return;
             }
 
-            NotifyStudio("spotisaver-status|Downloading the matched MP3 from SpotiSaver…");
+            NotifyStudio("spotisaver-status|Downloading the matched MP3…");
             armed = true;
             string clicked = await core.ExecuteScriptAsync(@"(() => {
                 const buttons = document.querySelectorAll('#trackList .track-item .btn-download:not([disabled])');
@@ -410,14 +412,14 @@ internal sealed class StudioWindow : Form
                 buttons[0].click();
                 return true;
             })()");
-            if (clicked != "true") throw new IOException("SpotiSaver's download button was unavailable.");
+            if (clicked != "true") throw new IOException("The download button was unavailable.");
 
             var download = Stopwatch.StartNew();
             while (await Task.WhenAny(file.Task, Task.Delay(600)) != file.Task)
             {
                 if (closing) return;
                 if (path == null) CheckProviderResult(await core.ExecuteScriptAsync(ReadProviderPage));
-                if (download.Elapsed.TotalSeconds >= 150) throw new TimeoutException("SpotiSaver did not finish the download in time.");
+                if (download.Elapsed.TotalSeconds >= 150) throw new TimeoutException("The MP3 download timed out.");
             }
             string filename = System.Text.RegularExpressions.Regex.Replace(
                 await file.Task, @"\s*\(SPOTISAVER\)(?=\.mp3$)", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -450,9 +452,9 @@ internal sealed class StudioWindow : Form
 
     private static void CheckProviderResult(string result)
     {
-        if (result == "\"verification\"") throw new IOException("SpotiSaver requested interactive verification. It did not provide a download.");
-        if (result == "\"unavailable\"") throw new IOException("SpotiSaver could not provide this track. Try a different link or retry later.");
-        if (result == "\"multiple\"") throw new IOException("SpotiSaver returned multiple tracks. Paste an individual Spotify track link.");
+        if (result == "\"verification\"") throw new IOException("The download service requested interactive verification and did not provide a file.");
+        if (result == "\"unavailable\"") throw new IOException("A matching track was not available. Try a different link or retry later.");
+        if (result == "\"multiple\"") throw new IOException("Multiple tracks were returned. Paste an individual Spotify track link.");
     }
 
     private void ImportDownloadedAudio(string path, string name)
@@ -502,6 +504,22 @@ internal sealed class StudioWindow : Form
             var builder = new StringBuilder(hash.Length * 2);
             foreach (byte value in hash) builder.Append(value.ToString("x2"));
             return builder.ToString();
+        }
+    }
+
+    private void OpenTuneFabPage()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://player.tunefab.com/tools/spotify-to-mp3/")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception exception)
+        {
+            WriteLog("Open TuneFab: " + exception.Message);
+            NotifyStudio("tunefab-error|Could not open the TuneFab page in your browser.");
         }
     }
 

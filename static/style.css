@@ -109,3 +109,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--green); outline
   .track button { white-space: normal; }
   .modal { padding: 24px; }
 }
+
+.hero p a { color: var(--green); text-underline-offset: 3px; }
+.hero p a:hover { color: #d4e5c3; }

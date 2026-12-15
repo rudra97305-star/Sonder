@@ -274,7 +274,7 @@ function submitTrackLink() {
     return;
   }
   setLinkFetching(true);
-  showStudioStatus('Looking up the track in SpotiSaver…');
+  showStudioStatus('Looking up the track…');
   window.chrome.webview.postMessage('fetch-spotisaver|' + spotify);
 }
 
@@ -283,6 +283,13 @@ $('#searchForm').onsubmit = event => {
   submitTrackLink();
 };
 linkInput.addEventListener('paste', () => setTimeout(submitTrackLink, 0));
+
+$('#tuneFabLink').onclick = event => {
+  event.preventDefault();
+  const url = 'https://player.tunefab.com/tools/spotify-to-mp3/';
+  if (window.chrome?.webview) window.chrome.webview.postMessage('open-tunefab');
+  else window.open(url, '_blank', 'noopener');
+};
 
 window.chrome?.webview?.addEventListener('message', async event => {
   const message = event.data;
@@ -300,6 +307,8 @@ window.chrome?.webview?.addEventListener('message', async event => {
     await saveOutputFolder(message.slice('output-folder|'.length));
   } else if (message.startsWith('update-error|')) {
     handleUpdateHandoffError(message.slice('update-error|'.length));
+  } else if (message.startsWith('tunefab-error|')) {
+    showStudioStatus(message.slice('tunefab-error|'.length));
   }
 });
 
